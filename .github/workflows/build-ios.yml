@@ -45,6 +45,17 @@ jobs:
             echo "MAVEN_BIN=$PWD/build/tools/apache-maven-3.9.9/bin/mvn" >> "$GITHUB_ENV"
           fi
 
+      - name: Restore native framework cache
+        id: cache-native
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/tvbox-ffmpeg
+            ~/Library/Caches/tvbox-libass
+            ~/Library/Caches/tvbox-sherpa-onnx
+            ~/Library/Caches/tvbox-mpv
+          key: nx-native-v1-${{ runner.os }}
+
       - name: Build native frameworks (FFmpeg / libass / sherpa-onnx / mpv)
         run: |
           export PATH="$HOME/.local/bin:$PATH"
