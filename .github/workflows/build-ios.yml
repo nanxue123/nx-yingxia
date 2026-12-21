@@ -45,7 +45,7 @@ jobs:
             echo "MAVEN_BIN=$PWD/build/tools/apache-maven-3.9.9/bin/mvn" >> "$GITHUB_ENV"
           fi
 
-      - name: Build native frameworks (FFmpeg / libass / sherpa-onnx / mpv / aether)
+      - name: Build native frameworks (FFmpeg / libass / sherpa-onnx / mpv)
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           mkdir -p build
@@ -53,7 +53,9 @@ jobs:
           VERIFY_DIRECT=1 Scripts/build-apple-libass.sh
           VERIFY_DIRECT=1 Scripts/build-apple-sherpa-onnx.sh
           VERIFY_DIRECT=1 Scripts/build-apple-mpv.sh
-          VERIFY_DIRECT=1 Scripts/build-apple-aether.sh
+          # AetherEngine is skipped: its Swift 6 module fails to type-check on the runner's Xcode.
+          # AETHER=0 makes this script create empty stand-in frameworks for Xcode's link check.
+          AETHER=0 VERIFY_DIRECT=1 Scripts/build-apple-aether.sh
 
       - name: Build runtime hosts (Python / Script / Java)
         run: |
@@ -68,6 +70,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData-ios \
             -configuration Release \
+            AETHER=0 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build/ios-build.log
           APP="build/DerivedData-ios/Build/Products/Release-iphoneos/TVBox-iOS.app"
