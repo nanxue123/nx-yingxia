@@ -8,10 +8,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: nx-ios-build
-  cancel-in-progress: false
-
 jobs:
   build:
     runs-on: macos-latest
