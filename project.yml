@@ -1,0 +1,582 @@
+name: TVBox
+options:
+  bundleIdPrefix: com.tvbox
+  developmentLanguage: en
+  knownRegions: [en, zh-Hans, zh-Hant, ja, ko]
+  deploymentTarget:
+    macOS: '15.0'
+    iOS: '17.0'
+    tvOS: '17.0'
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    # SwiftUI sometimes builds ForEach/LazyVGrid content off the main thread (crash reports from iOS 18,
+    # 26 and 27). Swift 6's runtime isolation check then traps in those @MainActor view closures
+    # (_dispatch_assert_queue_fail in SitesView/SiteView grids). Swift 5 had no such check, and building
+    # a view there is safe, so keep the compile-time checks and drop the runtime trap.
+    # https://developer.apple.com/forums/thread/802729
+    OTHER_SWIFT_FLAGS: $(inherited) -Xfrontend -disable-dynamic-actor-isolation
+    MARKETING_VERSION: '1.8.59'
+    CURRENT_PROJECT_VERSION: '98'
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: nx眏匣
+    INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ''
+    # Config/iCloud.entitlements once the App IDs and profiles have iCloud (Sources/TVCore/CloudSync.swift).
+    ICLOUD_ENTITLEMENTS: ''
+    # YES once the App IDs and profiles have Sign in with Apple, with an entitlements file that has it
+    # (Config/AppleSignIn.entitlements or Config/iCloud-AppleSignIn.entitlements as ICLOUD_ENTITLEMENTS). Info.plist's
+    # YingxiaAppleSignIn tells the app (App/AccountStore.swift). Without it the app signs in with Apple on Apple's web page
+    # (yingxia-accounts src/appleweb.ts), and with Telegram.
+    APPLE_SIGN_IN: 'NO'
+    # Debug builds only: another accounts server baked in, e.g. yingxia-accounts test/serve.mjs on the Mac's LAN address
+    # for a phone (ACCOUNTS_SERVER=http://192.168.1.2:8790). Release builds ignore it.
+    ACCOUNTS_SERVER: ''
+    # The Trakt app registered at trakt.tv/oauth/applications (Sources/TVCore/Trakt.swift), for Settings › Trakt. Empty
+    # hides Trakt. Release scripts pass both from ~/.config/yingxia/trakt.env or the environment.
+    TRAKT_CLIENT_ID: ''
+packages:
+  # Symlinks to the root Package.swift, Sources, Vendor and Tests. Xcode walks every file under a
+  # local package before building, so pointing it at the repo root made it scan build/ (minutes).
+  TVCore:
+    path: Packages/TVCore
+  # Mac updates (App/MacUpdater.swift). Scripts/make-appcast.sh uses the same version's tools.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.0
+  # The Mac detail page's aurora backdrop (App/DetailAurora.swift).
+  ColorfulX:
+    url: https://github.com/Lakr233/ColorfulX
+    exactVersion: 6.2.1
+targetTemplates:
+  SharedApp:
+    type: application
+    sources:
+      - path: App
+      # Release notes the website publishes; the bundled copy shows What's New offline.
+      - path: website/public/releases.json
+        buildPhase: resources
+    dependencies:
+      - package: TVCore
+      # AetherEngine, the third player engine (Docs/aether-engine.md): embedded, never linked. The app loads YXAether
+      # at run time (App/AetherEngineLoader.swift); the AetherLib frameworks are its own FFmpeg.
+      # Scripts/build-apple-aether.sh makes them. AETHER=0 leaves them out (the settings below).
+      - framework: Vendor/Aether/Frameworks/YXAether.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibavcodec.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibavfilter.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibavformat.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibavutil.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibdav1d.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibswresample.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibswscale.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibzimg.xcframework
+        embed: true
+        link: false
+      - framework: Vendor/Aether/Frameworks/AetherLibzvbi.xcframework
+        embed: true
+        link: false
+    settings:
+      # AETHER=0, in the environment or as a build setting: an app without AetherEngine (Docs/aether-engine.md). Its
+      # frameworks stay out of the app, and NO_AETHER compiles it out of the Player Engine choices and the loader.
+      # Xcode still checks that the xcframeworks exist: with AETHER=0, Scripts/build-apple-aether.sh puts empty
+      # stand-ins there when they were never built. Unset or 1: AetherEngine is in, as always.
+      AETHER_LEFT_OUT_0: YXAether* AetherLib*
+      AETHER_CONDITION_0: NO_AETHER
+      EXCLUDED_SOURCE_FILE_NAMES: $(inherited) $(AETHER_LEFT_OUT_$(AETHER))
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(AETHER_CONDITION_$(AETHER))
+    info:
+      path: Config/Info-${target_name}.plist
+      properties:
+        CFBundleDisplayName: nx眏匣
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, zh-Hans, zh-Hant, ja]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Connect to the local media and subscription services you configure, find nx眏匣 on your other devices, and receive links you send from a phone.
+        # Play On (Sources/TVCore/PlayOn.swift): iOS browses and advertises only the Bonjour types listed here.
+        NSBonjourServices: [_nxyingxia._tcp]
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        # Whether this build signs in with Apple (App/AccountStore.swift): the APPLE_SIGN_IN setting.
+        YingxiaAppleSignIn: $(APPLE_SIGN_IN)
+        YingxiaAccountsServer: $(ACCOUNTS_SERVER)
+        # Trakt sign-in (Sources/TVCore/Trakt.swift): the TRAKT_CLIENT_ID build setting.
+        YingxiaTraktClientID: $(TRAKT_CLIENT_ID)
+  WidgetExtension:
+    type: app-extension
+    sources:
+      - path: Widgets/Extension
+      - path: Widgets/Shared
+      - path: Widgets/Resources
+    dependencies:
+      - package: TVCore
+        product: WidgetData
+    info:
+      path: Config/Info-${target_name}.plist
+      properties:
+        CFBundleDisplayName: nx眏匣
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, zh-Hans, zh-Hant, ja, ko]
+        YingxiaAppGroup: $(YINGXIA_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(YINGXIA_APP_ID).widgets
+      PRODUCT_NAME: YingxiaWidgets
+      SKIP_INSTALL: YES
+      APPLICATION_EXTENSION_API_ONLY: YES
+targets:
+  TVBox-macOS:
+    templates: [SharedApp]
+    platform: macOS
+    sources:
+      - path: App
+      - path: Config/macOS/Assets.xcassets
+      # The widgets' views and buttons (Docs/widgets.md): the app runs their music intents and draws them for QA.
+      - path: Widgets/Shared
+      - path: Widgets/Resources
+      # Artwork of the icons in Settings › App Icon, drawn as the Dock icon (Design/make-app-icons.swift).
+      - path: Config/AppIcons.xcassets
+      - path: build/ScriptHost
+        type: folder
+        buildPhase: resources
+      - path: build/PythonHost
+        type: folder
+        buildPhase: resources
+      - path: build/JavaHost
+        type: folder
+        buildPhase: resources
+    preBuildScripts:
+      - name: Embed Dandanplay API configuration
+        script: '"$SRCROOT/Scripts/embed-dandanplay-config.py"'
+        basedOnDependencyAnalysis: false
+      # Fail a release build that has no private-script key vault, so a release can never silently ship without the
+      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; run Scripts/generate-script-vault.sh first.
+      - name: Require the private-script key vault (release builds)
+        script: 'if [ "$CONFIGURATION" = Release ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
+        basedOnDependencyAnalysis: false
+      - name: Check the bundled Java host
+        script: '"$SRCROOT/Scripts/check-java-host.sh" "$SRCROOT/build/JavaHost/host.jar" && touch "$DERIVED_FILE_DIR/java-host-checked"'
+        # Declared, so the script sandbox lets it read them and it runs again only when one changes.
+        inputFiles:
+          - $(SRCROOT)/Scripts/check-java-host.sh
+          - $(SRCROOT)/Runtime/JavaHost/src/main/java/tvbox/runtime/BytecodeCompatibility.java
+          - $(SRCROOT)/build/JavaHost/host.jar
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/java-host-checked
+    dependencies:
+      - package: Sparkle
+      - package: ColorfulX
+      - package: TVCore
+        product: WidgetData
+      - target: YingxiaWidgets-macOS
+    info:
+      properties:
+        # yingxia://import, the link a web page uses to hand over a subscription (#167). The same scheme
+        # carries the Douyin sign-in on iPhone, where the target below registers it.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nx.yingxia.handoff
+            CFBundleURLSchemes: [nxyingxia]
+        # Open With: a .json, .m3u, .txt, .py, .js, .yxjs or .yxpy file opens as a subscription (#983, #6840).
+        # Alternate, so Yingxia is offered but never becomes the default app for these types.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Subscription File
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.json, public.m3u-playlist, public.plain-text, public.python-script, com.netscape.javascript-source, com.jo32.yingxia.yxjs, com.jo32.yingxia.yxpy]
+          # A video or song opened with the app plays where it is (#2755, App/TVBoxApp.swift); MKV, WebM and .vob
+          # are declared below for systems that don't know them.
+          - CFBundleTypeName: Video or Audio File
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.movie, public.audio, public.iso-image, org.matroska.mkv, org.webmproject.webm]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.matroska.mkv
+            UTTypeDescription: Matroska Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [mkv]
+              public.mime-type: [video/x-matroska]
+          - UTTypeIdentifier: org.webmproject.webm
+            UTTypeDescription: WebM Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [webm]
+              public.mime-type: [video/webm]
+          # Files the app reads that the system doesn't know, so the file pickers, Files and Finder treat them as
+          # their kind rather than as unknown data: subtitles (App/ExternalSubtitles.swift), TTML lyrics
+          # (App/MusicLyricsPicker.swift) and DVD video objects, which Remux plays. Text rather than plain text, so
+          # the Subscription File type above doesn't claim the subtitles.
+          - UTTypeIdentifier: com.jo32.yingxia.subrip
+            UTTypeDescription: SubRip Subtitles
+            UTTypeConformsTo: [public.text]
+            UTTypeTagSpecification:
+              public.filename-extension: [srt]
+              public.mime-type: [application/x-subrip]
+          - UTTypeIdentifier: com.jo32.yingxia.substation-alpha
+            UTTypeDescription: SubStation Alpha Subtitles
+            UTTypeConformsTo: [public.text]
+            UTTypeTagSpecification:
+              public.filename-extension: [ass, ssa]
+              public.mime-type: [text/x-ssa]
+          - UTTypeIdentifier: com.jo32.yingxia.ttml
+            UTTypeDescription: Timed Text Markup
+            UTTypeConformsTo: [public.xml]
+            UTTypeTagSpecification:
+              public.filename-extension: [ttml]
+              public.mime-type: [application/ttml+xml]
+          - UTTypeIdentifier: com.jo32.yingxia.vob
+            UTTypeDescription: DVD Video Object
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [vob]
+          # A private script (.yxjs/.yxpy, Docs/PRIVATE_SCRIPTS.md) is one line of sealed text: declaring its type
+          # keeps the file pickers, Files and Finder from treating a downloaded one as unknown data and greying
+          # it out (#6840), and lets Open With offer Yingxia for it.
+          - UTTypeIdentifier: com.jo32.yingxia.yxjs
+            UTTypeDescription: Yingxia Private JavaScript Script
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [yxjs]
+          - UTTypeIdentifier: com.jo32.yingxia.yxpy
+            UTTypeDescription: Yingxia Private Python Script
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [yxpy]
+        # Sparkle (App/MacUpdater.swift) picks the appcast for the package in code. Every update must be signed
+        # with this key (private half: ~/.sparkle/yingxia_ed25519.key on the release Mac), and so must the appcast.
+        SUPublicEDKey: GH90e0snzIFHgk1wn+91KyrD6jbOnOu7sC7GJPWdG6c=
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 21600
+        SUVerifyUpdateBeforeExtraction: true
+        SURequireSignedFeed: true
+        # The App Group shared with the widgets (Sources/WidgetData/WidgetStorage.swift).
+        YingxiaAppGroup: $(YINGXIA_APP_GROUP)
+    settings:
+      # The app's bundle ID; its widget extension's is this plus .widgets (Docs/widgets.md).
+      YINGXIA_APP_ID: com.nx.yingxia.macos
+      YINGXIA_APP_GROUP: WWNM49L69R.$(YINGXIA_APP_ID)
+      PRODUCT_BUNDLE_IDENTIFIER: $(YINGXIA_APP_ID)
+      CODE_SIGN_ENTITLEMENTS: Config/macOS/App.entitlements
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  TVBox-iOS:
+    templates: [SharedApp]
+    preBuildScripts:
+      - name: Embed Dandanplay API configuration
+        script: '"$SRCROOT/Scripts/embed-dandanplay-config.py"'
+        basedOnDependencyAnalysis: false
+      # Fail a release build that has no private-script key vault, so a release can never silently ship without the
+      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; run Scripts/generate-script-vault.sh first.
+      - name: Require the private-script key vault (release builds)
+        script: 'if [ "$CONFIGURATION" = Release ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
+        basedOnDependencyAnalysis: false
+    platform: iOS
+    sources:
+      - path: Runtime/AppleRuntime/Native/AppleRuntime.m
+      # Python sources: opens the CPython that the embed step below adds (Scripts/build-apple-python.sh).
+      - path: Runtime/AppleRuntime/Native/ApplePython.c
+      # App icons, Classic (the app's own) and the alternates Settings › App Icon offers, from
+      # Design/make-app-icons.swift. Classic's dark and tinted versions are generated by Design/make-ios-icon.swift.
+      - path: Config/iOS/Assets.xcassets
+      # The same icons' artwork for the picker.
+      - path: Config/AppIcons.xcassets
+      - path: Config/iOS/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      # The widgets' views and buttons (Docs/widgets.md): the app runs their music intents and draws them for QA.
+      - path: Widgets/Shared
+      - path: Widgets/Resources
+    dependencies:
+      - package: TVCore
+        product: WidgetData
+      - target: YingxiaWidgets-iOS
+    postBuildScripts:
+      - name: Embed on-device Java runtime
+        script: |
+          set -eu
+          RUNTIME="$SRCROOT/build/AppleRuntime/$PLATFORM_NAME"
+          test -f "$RUNTIME/lib/libTVAppleRuntime.a"
+          "$SRCROOT/Scripts/check-java-host.sh" "$RUNTIME/Resources/JavaHost/host.jar"
+          "$SRCROOT/Scripts/check-apple-runtime.sh" "$RUNTIME"
+          rsync -a --delete "$RUNTIME/Resources/lib/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/lib/"
+          rsync -a --delete "$RUNTIME/Resources/JavaHost/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/JavaHost/"
+        basedOnDependencyAnalysis: false
+      - name: Embed on-device Python runtime
+        script: '"$SRCROOT/Scripts/embed-apple-python.sh"'
+        basedOnDependencyAnalysis: false
+      - name: Embed on-device Node runtime
+        script: '"$SRCROOT/Scripts/embed-node-mobile.sh"'
+        basedOnDependencyAnalysis: false
+    settings:
+      HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/build/AppleRuntime/$(PLATFORM_NAME)/include
+      OTHER_LDFLAGS: $(inherited) -Wl,-force_load,$(SRCROOT)/build/AppleRuntime/$(PLATFORM_NAME)/lib/libTVAppleRuntime.a -Wl,-export_dynamic -lc++ -lz -liconv -framework Security -framework CoreGraphics
+      ENABLE_USER_SCRIPT_SANDBOXING: NO
+      ENABLE_DEBUG_DYLIB: NO
+      # An archive (TestFlight) strips every symbol by default, but the embedded JVM looks up its jimage
+      # and JNI entry points with dlsym; keep the global ones that -export_dynamic exports.
+      STRIP_STYLE: non-global
+      ARCHS: arm64
+      # The app's bundle ID; its widget extension's is this plus .widgets. Yingxia Beta and Pro set YINGXIA_APP_ID, never
+      # PRODUCT_BUNDLE_IDENTIFIER, which would give the extension the app's ID too (Scripts/testflight-upload.sh).
+      YINGXIA_APP_ID: com.nx.yingxia.ios
+      YINGXIA_APP_GROUP: group.$(YINGXIA_APP_ID)
+      PRODUCT_BUNDLE_IDENTIFIER: $(YINGXIA_APP_ID)
+      # The App Group alone; release scripts pass Config/iOS/iCloud.entitlements and the like (each with the group).
+      ICLOUD_ENTITLEMENTS: Config/iOS/App.entitlements
+      CODE_SIGN_ENTITLEMENTS: $(ICLOUD_ENTITLEMENTS)
+      # The Yingxia Pro app swaps these (Scripts/testflight-upload.sh): Black Gold is its own icon, Pocket an alternate.
+      YINGXIA_APP_ICON: AppIcon
+      # Keep in step with AppIconChoice (App/AppIcons.swift).
+      YINGXIA_ALTERNATE_ICONS: AppIcon-MediaPocketGray AppIcon-MediaLayers AppIcon-PlayTriangle AppIcon-SealMusic AppIcon-ShibaManga AppIcon-CatCinema AppIcon-AnimalTrio AppIcon-Panda AppIcon-Arc AppIcon-Classic AppIcon-Aurora AppIcon-Porcelain AppIcon-Obsidian AppIcon-Azure AppIcon-Daybreak AppIcon-Iris AppIcon-Lagoon AppIcon-RoseQuartz AppIcon-Citrus AppIcon-Cosmic AppIcon-BlackGold AppIcon-Pink
+      ASSETCATALOG_COMPILER_APPICON_NAME: $(YINGXIA_APP_ICON)
+      ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: $(YINGXIA_ALTERNATE_ICONS)
+      TARGETED_DEVICE_FAMILY: '1,2'
+    info:
+      properties:
+        ITSAppUsesNonExemptEncryption: false
+        # Let UIKit and Core Animation use ProMotion rates during gestures and transitions.
+        CADisableMinimumFrameDurationOnPhone: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # Save Frame in the player (#1342), and Save Code to Photos, where a sign-in code can be scanned by the app on the same phone.
+        NSPhotoLibraryAddUsageDescription: Adds frames you save from videos, and sign-in codes, to Photos.
+        # App Lock and Profile Lock (App/AppLock.swift) open with Face ID.
+        NSFaceIDUsageDescription: Unlocks Yingxia and its locked profiles.
+        # Speaking to the assistant (#3932, App/Agent/AssistantDictation.swift).
+        NSMicrophoneUsageDescription: Lets you speak to the assistant instead of typing.
+        NSSpeechRecognitionUsageDescription: Turns what you say to the assistant into text.
+        # Downloads keep going in the background as continued-processing tasks (iOS 26, App/DownloadsView.swift).
+        # The follow-update check's refresh task (App/FollowNotifications.swift) is the fixed identifier.
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).downloads.*, $(PRODUCT_BUNDLE_IDENTIFIER).followrefresh]
+        # fetch, for that refresh task. XcodeGen appends this to the template's [audio] (listing audio here
+        # too wrote it twice); the other platforms keep the template's.
+        UIBackgroundModes: [fetch]
+        # The video plays on a connected display (App/ExternalDisplay.swift). iOS 27 also needs the scene
+        # accessory the player screen registers; earlier systems offer the scene from this role alone.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleExternalDisplayNonInteractive:
+              - UISceneConfigurationName: External Display
+                UISceneDelegateClassName: ExternalDisplaySceneDelegate
+        # yingxia://douyin-login, the code an Apple TV shows to receive the Douyin sign-in.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nx.yingxia.handoff
+            CFBundleURLSchemes: [nxyingxia]
+        # The share sheet and Open In: a .json, .m3u, .txt, .py, .js, .yxjs or .yxpy file opens as a subscription (#983, #6840,
+        # App/TVBoxApp.swift). Alternate, so Yingxia is offered but never becomes the default app for these types;
+        # in place, so the app copies the file itself and Open In leaves no copy in Documents/Inbox.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Subscription File
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.json, public.m3u-playlist, public.plain-text, public.python-script, com.netscape.javascript-source, com.jo32.yingxia.yxjs, com.jo32.yingxia.yxpy]
+          # A video or song opened with the app plays where it is (#2755, App/TVBoxApp.swift); MKV, WebM, AVCHD's
+          # .m2ts/.mts (#3847), .iso and .vob are declared below, as iOS doesn't know them.
+          - CFBundleTypeName: Video or Audio File
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.movie, public.audio, public.iso-image, org.matroska.mkv, org.webmproject.webm, public.avchd-mpeg-2-transport-stream]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.matroska.mkv
+            UTTypeDescription: Matroska Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [mkv]
+              public.mime-type: [video/x-matroska]
+          - UTTypeIdentifier: org.webmproject.webm
+            UTTypeDescription: WebM Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [webm]
+              public.mime-type: [video/webm]
+          # macOS's own identifier for these, so the two systems agree.
+          - UTTypeIdentifier: public.avchd-mpeg-2-transport-stream
+            UTTypeDescription: AVCHD MPEG-2 Transport Stream
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [m2ts, mts]
+          # Files the app reads that the system doesn't know, so the file pickers, Files and Finder treat them as
+          # their kind rather than as unknown data: subtitles (App/ExternalSubtitles.swift), TTML lyrics
+          # (App/MusicLyricsPicker.swift) and DVD video objects, which Remux plays. Text rather than plain text, so
+          # the Subscription File type above doesn't claim the subtitles.
+          - UTTypeIdentifier: com.jo32.yingxia.subrip
+            UTTypeDescription: SubRip Subtitles
+            UTTypeConformsTo: [public.text]
+            UTTypeTagSpecification:
+              public.filename-extension: [srt]
+              public.mime-type: [application/x-subrip]
+          - UTTypeIdentifier: com.jo32.yingxia.substation-alpha
+            UTTypeDescription: SubStation Alpha Subtitles
+            UTTypeConformsTo: [public.text]
+            UTTypeTagSpecification:
+              public.filename-extension: [ass, ssa]
+              public.mime-type: [text/x-ssa]
+          - UTTypeIdentifier: com.jo32.yingxia.ttml
+            UTTypeDescription: Timed Text Markup
+            UTTypeConformsTo: [public.xml]
+            UTTypeTagSpecification:
+              public.filename-extension: [ttml]
+              public.mime-type: [application/ttml+xml]
+          - UTTypeIdentifier: com.jo32.yingxia.vob
+            UTTypeDescription: DVD Video Object
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [vob]
+          # macOS's own identifier for disc images, which iOS doesn't know, so .iso files (Sources/TVCore/DiscImage.swift)
+          # are offered by the Video or Audio File type above.
+          - UTTypeIdentifier: public.iso-image
+            UTTypeDescription: ISO Disc Image
+            UTTypeConformsTo: [public.disk-image]
+            UTTypeTagSpecification:
+              public.filename-extension: [iso]
+              public.mime-type: [application/x-iso9660-image]
+          # A private script (.yxjs/.yxpy, Docs/PRIVATE_SCRIPTS.md) is one line of sealed text: declaring its type
+          # keeps the file pickers, Files and Finder from treating a downloaded one as unknown data and greying
+          # it out (#6840), and lets Open With offer Yingxia for it.
+          - UTTypeIdentifier: com.jo32.yingxia.yxjs
+            UTTypeDescription: Yingxia Private JavaScript Script
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [yxjs]
+          - UTTypeIdentifier: com.jo32.yingxia.yxpy
+            UTTypeDescription: Yingxia Private Python Script
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [yxpy]
+        LSSupportsOpeningDocumentsInPlace: true
+        # The App Group shared with the widgets (Sources/WidgetData/WidgetStorage.swift).
+        YingxiaAppGroup: $(YINGXIA_APP_GROUP)
+        # The app's Documents folder shows in Files as On My iPhone › Yingxia, and in Finder's file sharing: videos put
+        # there play from Cloud Files › Local Files (Sources/TVCore/LocalFolders.swift).
+        UIFileSharingEnabled: true
+  TVBox-tvOS:
+    templates: [SharedApp]
+    preBuildScripts:
+      - name: Embed Dandanplay API configuration
+        script: '"$SRCROOT/Scripts/embed-dandanplay-config.py"'
+        basedOnDependencyAnalysis: false
+      # Fail a release build that has no private-script key vault, so a release can never silently ship without the
+      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; run Scripts/generate-script-vault.sh first.
+      - name: Require the private-script key vault (release builds)
+        script: 'if [ "$CONFIGURATION" = Release ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
+        basedOnDependencyAnalysis: false
+    platform: tvOS
+    sources:
+      - path: Runtime/AppleRuntime/Native/AppleRuntime.m
+      # Python sources: opens the CPython that the embed step below adds (Scripts/build-apple-python.sh).
+      - path: Runtime/AppleRuntime/Native/ApplePython.c
+      # Layered app icon, its alternates and the top shelf images, generated by Design/make-tvos-icon.swift.
+      - path: Config/tvOS/Assets.xcassets
+      # The icons' artwork for Settings › App Icon and AppMark.
+      - path: Config/AppIcons.xcassets
+      - path: Config/tvOS/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    postBuildScripts:
+      - name: Embed on-device Java runtime
+        script: |
+          set -eu
+          RUNTIME="$SRCROOT/build/AppleRuntime/$PLATFORM_NAME"
+          test -f "$RUNTIME/lib/libTVAppleRuntime.a"
+          "$SRCROOT/Scripts/check-java-host.sh" "$RUNTIME/Resources/JavaHost/host.jar"
+          "$SRCROOT/Scripts/check-apple-runtime.sh" "$RUNTIME"
+          rsync -a --delete "$RUNTIME/Resources/lib/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/lib/"
+          rsync -a --delete "$RUNTIME/Resources/JavaHost/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/JavaHost/"
+        basedOnDependencyAnalysis: false
+      - name: Embed on-device Python runtime
+        script: '"$SRCROOT/Scripts/embed-apple-python.sh"'
+        basedOnDependencyAnalysis: false
+      - name: Embed on-device Node runtime
+        script: '"$SRCROOT/Scripts/embed-node-mobile.sh"'
+        basedOnDependencyAnalysis: false
+    settings:
+      HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/build/AppleRuntime/$(PLATFORM_NAME)/include
+      OTHER_LDFLAGS: $(inherited) -Wl,-force_load,$(SRCROOT)/build/AppleRuntime/$(PLATFORM_NAME)/lib/libTVAppleRuntime.a -Wl,-export_dynamic -lc++ -lz -liconv -framework Security -framework CoreGraphics
+      ENABLE_USER_SCRIPT_SANDBOXING: NO
+      ENABLE_DEBUG_DYLIB: NO
+      # An archive (TestFlight) strips every symbol by default, but the embedded JVM looks up its jimage
+      # and JNI entry points with dlsym; keep the global ones that -export_dynamic exports.
+      STRIP_STYLE: non-global
+      ARCHS: arm64
+      PRODUCT_BUNDLE_IDENTIFIER: com.nx.yingxia.tv
+      # The App Group shared with the Top Shelf extension, plus whatever ICLOUD_ENTITLEMENTS adds: the file of the same
+      # name in Config/tvOS (App.entitlements when it is empty).
+      CODE_SIGN_ENTITLEMENTS: Config/tvOS/$(ICLOUD_ENTITLEMENTS:file:default=App.entitlements)
+      ASSETCATALOG_COMPILER_APPICON_NAME: App Icon & Top Shelf Image
+    # Top Shelf (#3686): Continue Watching and Favorites, from what the app writes into the App Group.
+    dependencies:
+      - target: TVBox-TopShelf
+    info:
+      properties:
+        ITSAppUsesNonExemptEncryption: false
+        # The App Group the Top Shelf extension reads (Sources/TVCore/TopShelfSnapshot.swift), as the widgets name theirs.
+        YingxiaAppGroup: group.com.nx.yingxia.tv
+        # yingxia://widget/... links, which the Top Shelf's posters open (App/TopShelfPublisher.swift).
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nx.yingxia.handoff
+            CFBundleURLSchemes: [nxyingxia]
+        # The alternate icons (Settings › App Icon), image stacks in Config/tvOS/Assets.xcassets. tvOS takes them as an
+        # array of names. ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES would make actool write iOS's dictionary form,
+        # which App Store Connect refuses for tvOS (ITMS-90471, "missing the Alternate Icon asset").
+        # Keep in step with AppIconChoice (App/AppIcons.swift) and the iOS list above.
+        CFBundleIcons:
+          CFBundleAlternateIcons: [AppIcon-MediaPocketGray, AppIcon-MediaLayers, AppIcon-PlayTriangle, AppIcon-SealMusic, AppIcon-ShibaManga, AppIcon-CatCinema, AppIcon-AnimalTrio, AppIcon-Panda, AppIcon-Arc, AppIcon-Classic, AppIcon-Aurora, AppIcon-Porcelain, AppIcon-Obsidian, AppIcon-Azure, AppIcon-Daybreak, AppIcon-Iris, AppIcon-Lagoon, AppIcon-RoseQuartz, AppIcon-Citrus, AppIcon-Cosmic, AppIcon-BlackGold, AppIcon-Pink]
+  # Home Screen, desktop, Lock Screen and Control Center widgets (Docs/widgets.md). Links WidgetData only: none of
+  # TVCore's runtimes. The two platforms' extensions share every source.
+  YingxiaWidgets-iOS:
+    templates: [WidgetExtension]
+    platform: iOS
+    settings:
+      YINGXIA_APP_ID: com.nx.yingxia.ios
+      YINGXIA_APP_GROUP: group.$(YINGXIA_APP_ID)
+      CODE_SIGN_ENTITLEMENTS: Config/iOS/Widgets.entitlements
+      TARGETED_DEVICE_FAMILY: '1,2'
+  YingxiaWidgets-macOS:
+    templates: [WidgetExtension]
+    platform: macOS
+    settings:
+      YINGXIA_APP_ID: com.nx.yingxia.macos
+      YINGXIA_APP_GROUP: WWNM49L69R.$(YINGXIA_APP_ID)
+      CODE_SIGN_ENTITLEMENTS: Config/macOS/Widgets.entitlements
+      ENABLE_HARDENED_RUNTIME: YES
+  # Apple TV's Top Shelf (#3686), embedded in TVBox-tvOS. It only reads what the app writes into the App Group, so it
+  # links nothing but TVServices and the one shared model file: none of the app's runtimes.
+  TVBox-TopShelf:
+    type: app-extension
+    platform: tvOS
+    sources:
+      - path: TopShelf
+      - path: Sources/TVCore/TopShelfSnapshot.swift
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nx.yingxia.tv.shelf
+      CODE_SIGN_ENTITLEMENTS: Config/tvOS/TopShelf.entitlements
+      ARCHS: arm64
+      SKIP_INSTALL: YES
+    info:
+      path: Config/Info-TVBox-TopShelf.plist
+      properties:
+        CFBundleDisplayName: nx眏匣
+        YingxiaAppGroup: group.com.nx.yingxia.tv
+        # App Store Connect refuses an arm64 extension without it (ITMS-90502, 1.7.7 (79)).
+        UIRequiredDeviceCapabilities: [arm64]
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.tv-top-shelf
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ContentProvider

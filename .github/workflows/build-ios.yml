@@ -1,0 +1,96 @@
+name: Build nx眏匣 iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nx-ios-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer 2>/dev/null || true
+          xcodebuild -version
+
+      - name: Install build tools (uv / Maven / Python meson-ninja / cmake)
+        run: |
+          python3 --version
+          pip3 install --quiet --break-system-packages meson==1.9.1 ninja==1.13.2 jinja2==3.1.6 2>/dev/null || pip3 install --quiet --user meson==1.9.1 ninja==1.13.2 jinja2==3.1.6
+          echo "$HOME/Library/Python/3.x/bin" >> "$GITHUB_PATH" || true
+          # uv supplies a relocatable python-build-standalone CPython for the embedded Python host
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          uv --version
+          # cmake for sherpa-onnx (GitHub macOS runners include it, but pin a fallback)
+          cmake --version || brew install cmake
+          # Maven for the Java host
+          if ! command -v mvn >/dev/null; then
+            curl -fsSL -o /tmp/maven.tar.gz https://archive.apache.org/dist/maven/maven-3/3.9.9/binaries/apache-maven-3.9.9-bin.tar.gz
+            mkdir -p build/tools && tar -xzf /tmp/maven.tar.gz -C build/tools
+            echo "MAVEN_BIN=$PWD/build/tools/apache-maven-3.9.9/bin/mvn" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build native frameworks (FFmpeg / libass / sherpa-onnx / mpv / aether)
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          mkdir -p build
+          VERIFY_DIRECT=1 Scripts/build-apple-ffmpeg.sh
+          VERIFY_DIRECT=1 Scripts/build-apple-libass.sh
+          VERIFY_DIRECT=1 Scripts/build-apple-sherpa-onnx.sh
+          VERIFY_DIRECT=1 Scripts/build-apple-mpv.sh
+          VERIFY_DIRECT=1 Scripts/build-apple-aether.sh
+
+      - name: Build runtime hosts (Python / Script / Java)
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          Scripts/build-python-host.sh
+          Scripts/build-script-host.sh
+          Scripts/build-java-host.sh
+
+      - name: Build iOS app (unsigned, device)
+        run: |
+          xcodebuild -project TVBox.xcodeproj -scheme TVBox-iOS \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData-ios \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build/ios-build.log
+          APP="build/DerivedData-ios/Build/Products/Release-iphoneos/TVBox-iOS.app"
+          [ -d "$APP" ] || APP="build/DerivedData-ios/Build/Products/Release-iphoneos/$(find build/DerivedData-ios/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -exec basename {} \; | head -1)"
+          echo "APP=$APP"
+          test -d "$APP"
+          echo "$APP" > build/app_path.txt
+
+      - name: Package IPA (ad-hoc signed)
+        run: |
+          APP=$(cat build/app_path.txt)
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          # ad-hoc sign so sideload tools accept the bundle
+          codesign --force --deep --sign - build/ipa/Payload/*.app || true
+          cd build/ipa
+          zip -q -r ../nx眏匣-unsigned.ipa Payload
+          cd ../..
+          ls -lh build/nx眏匣-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nx-yingxia-ipa
+          path: build/nx眏匣-unsigned.ipa
+          if-no-files-found: error

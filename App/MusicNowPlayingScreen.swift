@@ -1,0 +1,1052 @@
+#if os(iOS)
+import AVKit
+import MediaPlayer
+import SwiftUI
+import TVCore
+
+/// Now Playing, laid out as Music lays it out: the cover large on a backdrop tinted by it, the
+/// title, a thin scrubber, the transport, then Shuffle, Lyrics, AirPlay, Up Next and Repeat in one row.
+/// Lyrics and Up Next take the cover's place, which shrinks into the corner beside the title.
+/// The cover is one view over the page that moves between the two places, as in Music (#857):
+/// two copies cross-faded instead, so the cover went see-through in flight.
+struct MusicNowPlayingScreen: View {
+    enum Panel: Hashable { case lyrics, queue }
+    @Environment(Store.self) private var store
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var panel: Panel?
+    @StoredSetting(MusicPlayerSkin.key) private var skin = MusicPlayerSkin.standard
+    /// Music Settings › Auto-Hide Controls in Lyrics (#8165): off unless switched on.
+    @StoredSetting(MusicLyricsAutoHide.key) private var lyricsAutoHide = false
+    @State private var tint = Color(white: 0.24)
+    @State private var showsChannels = false
+    @State private var showsSongInfo = false
+    @State private var showsSkip = false
+    @State private var showsLyricsPicker = false
+    /// Music Settings › Lyrics, from the song's menu (#4604): the face, size and colours of the lyrics.
+    @State private var showsLyricsLook = false
+    @State private var showsSound = false
+    /// The lyrics' timing over the lines, from the menu; it hides itself again.
+    @State private var showsTiming = false
+    /// The song's music video, once found (#3715).
+    @State private var video: MusicVideo?
+    /// With the lyrics open and the song playing, the title, the scrubber and the buttons fade after a few seconds
+    /// untouched, leaving the lines alone (#8165); a tap anywhere brings them back.
+    @State private var lyricsAlone = false
+    @State private var lyricsIdle: Task<Void, Never>?
+    @Namespace private var cover
+
+    var body: some View {
+        let music = store.music
+        Group {
+            // The style picked in Music Settings › Player Style, upright; sideways, the standard layout's two columns.
+            // Each look's ⋯ takes taps on its whole round button, not only on the three dots: a menu answers only where its
+            // own label is, and the dots alone are some 17 by 4 points, so most taps on the button did nothing (#5124, #4969).
+            if MusicSkinAccess.shared.showing == .studio && !sideways {
+                MusicStudioPhone(menu: moreMenu(music) { Image(systemName: "ellipsis").font(.system(size: 15, weight: .bold)).frame(width: 36, height: 36).contentShape(.rect) },
+                                 close: Self.coversScreen ? { music.presentsPlayer = false } : nil)
+                    .presentationDragIndicator(.visible)
+            } else if MusicSkinAccess.shared.showing == .turntable {
+                // The close button always: swipes are disabled here (they turn the deck), so in a sheet
+                // (iPad, iPhone before iOS 26) without it there is no way out but Stop or switching style (#5124).
+                MusicTurntableNowPlaying(menu: moreMenu(music) { Image(systemName: "ellipsis").font(.system(size: 17, weight: .bold)).frame(width: 40, height: 40).contentShape(.rect) },
+                                         close: { music.presentsPlayer = false })
+                    .preferredColorScheme(Self.coversScreen ? .dark : nil)
+                    // Swipes turn the deck and run the shelf: a swipe down mustn't close the player too. The chevron does.
+                    .interactiveDismissDisabled()
+                    .nowPlayingSheetGround { Color.black }
+            } else if MusicSkinAccess.shared.showing == .glass && !sideways {
+                MusicGlassPhone(menu: moreMenu(music) { Image(systemName: "ellipsis").font(.system(size: 17, weight: .bold)).frame(width: 34, height: 34).contentShape(.rect) },
+                                close: Self.coversScreen ? { music.presentsPlayer = false } : nil)
+                    .presentationDragIndicator(.visible)
+            } else {
+                standard(music)
+            }
+        }
+        .onChange(of: skin) { _, skin in MusicSkinAccess.shared.chose(skin) }
+        .modifier(MusicSkinRefusalToast())
+        // Add to Playlist › New Playlist… asks for its name here, over the root's (#3551).
+        .musicPlaylistPrompts().modifier(MusicPlaylistToastHost(bottomPadding: 140))
+        .musicInstrumentalChoices()
+        .task(id: music.track?.artwork) {
+            guard let url = music.track?.artwork, let color = await PosterPalette.average(url) else { return }
+            withAnimation(.easeInOut(duration: 0.6)) { tint = color }
+            // The next song's cover, decoded ahead, is there the moment the song changes.
+            if let queue = music.queue, queue.hasNext, let next = queue.tracks[queue.index + 1].artwork, next != url {
+                _ = await PosterPalette.image(next)
+            }
+        }
+        // Closed through what presents it, not `dismiss`: on iOS 17 the sheet's dismiss action came back changed on
+        // every update, so this page was read again without end, frozen with its memory climbing until the system
+        // stopped the app (#1813, #1215).
+        .onChange(of: music.track == nil) { _, gone in if gone { music.presentsPlayer = false } }
+        .musicVideoLookup(music.track, into: $video)
+        #if DEBUG
+        .onAppear {
+            // `-qaNowPlayingLandscape 1` turns the simulator's iPhone sideways, for the two-column layout (#4228).
+            if UserDefaults.standard.bool(forKey: "qaNowPlayingLandscape") {
+                Task { try? await Task.sleep(for: .seconds(1)); PlayerOrientation.set(landscape: true) }
+            }
+            switch UserDefaults.standard.string(forKey: "qaNowPlaying") {
+            case "lyrics": panel = .lyrics
+            // `-qaNowPlaying choose-lyrics` opens Choose Lyrics over the lyrics (#3995).
+            case "choose-lyrics":
+                panel = .lyrics
+                Task { try? await Task.sleep(for: .seconds(2)); showsLyricsPicker = true }
+            // `-qaNowPlaying lyrics-timing` opens the timing as the menu does; it shows once timed lyrics are there
+            // (with `-qaLyricsPick <n>`, after picking that entry in Choose Lyrics).
+            case "lyrics-timing":
+                panel = .lyrics
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    if UserDefaults.standard.integer(forKey: "qaLyricsPick") > 0 { showsLyricsPicker = true }
+                    withAnimation(.smooth) { showsTiming = true }
+                }
+            case "queue": panel = .queue
+            default: break
+            }
+        }
+        #endif
+        .onChange(of: panel) { _, _ in showsTiming = false }
+        .sheet(isPresented: $showsChannels) { MusicAudioSourceView() }
+        #if DEBUG
+        .task { await MusicAudioSourceQA.open($showsChannels) }
+        #endif
+        .sheet(isPresented: $showsSongInfo) { MusicSongInfoView() }
+        .sheet(isPresented: $showsLyricsPicker) { MusicLyricsPicker() }
+        .sheet(isPresented: $showsLyricsLook) { MusicLyricsSettingsView() }
+        .sheet(isPresented: $showsSound) { MusicSoundView() }
+        .sheet(isPresented: $showsSkip) { EpisodeSkipSettingsView(session: music, book: true).preferredColorScheme(.dark) }
+    }
+
+    /// The cover, the song and its controls on the cover's blurred colours, as Music lays them out.
+    private func standard(_ music: MusicPlaybackSession) -> some View {
+        Group {
+            if sideways {
+                landscape(music)
+            } else {
+                VStack(spacing: 0) {
+                    if let panel {
+                        header(music, compact: true).modifier(MusicChromeFade(hidden: lyricsAlone))
+                        panelView(panel, music)
+                    } else {
+                        Spacer(minLength: 12)
+                        coverPlace(music)
+                        Spacer(minLength: 12)
+                        header(music, compact: false)
+                    }
+                    VStack(spacing: 0) { controls(music) }.modifier(MusicChromeFade(hidden: lyricsAlone))
+                }
+            }
+        }
+        .overlay { artwork(music).opacity(lyricsAlone ? 0 : 1) }
+        // Any touch on the page wakes the faded controls, the buttons under it still taking theirs.
+        .simultaneousGesture(TapGesture().onEnded { wakeLyrics() })
+        .onChange(of: panel) { _, _ in wakeLyrics() }
+        .onChange(of: music.isPlaying) { _, _ in wakeLyrics() }
+        .onChange(of: showsTiming) { _, _ in wakeLyrics() }
+        .onChange(of: music.lyrics?.lines.count) { _, _ in wakeLyrics() }
+        .onChange(of: lyricsAutoHide) { _, _ in wakeLyrics() }
+        .onDisappear { lyricsIdle?.cancel() }
+        // The full-screen close button sits in the top overlay (8pt + 40pt). A sideways cover, or the small cover
+        // beside the title with a panel open, starts at the very top of the content, so both must clear that row:
+        // otherwise the button lands on the artwork (#4532). The upright large cover has a spacer above it and the
+        // sheet form has no such button.
+        .padding(.horizontal, 28).padding(.top, Self.coversScreen && (sideways || panel != nil) ? 56 : 30).padding(.bottom, 6)
+        .foregroundStyle(.white)
+        .tint(.white)
+        .overlay(alignment: .top) {
+            if Self.coversScreen {
+                // The grabber closes, and it is the only thing that does (#6645): the chevron beside it closed the
+                // same screen, a finger's width apart, and the sheet form this layout replaces keeps its grabber
+                // alone. The tap is on the grabber's own row, wide enough for a thumb.
+                Button { music.presentsPlayer = false } label: {
+                    grabber
+                        .frame(width: 120, height: 34)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.text("Close"))
+                .accessibilityIdentifier("music.close")
+                .padding(.top, 4)
+            }
+        }
+        // The cover, blurred and slowly turning, as in Music (#3664); the sheet's own backdrop is its colour alone.
+        .background { MusicArtworkBackdrop(url: music.track?.artwork, tint: tint, playing: music.isPlaying).ignoresSafeArea() }
+        .environment(\.colorScheme, .dark)
+        // Full screen, the status bar is over this backdrop, so it is drawn light.
+        .preferredColorScheme(Self.coversScreen ? .dark : nil)
+        .presentationDragIndicator(.visible)
+        .nowPlayingSheetGround { backdrop }
+    }
+
+    /// An iPhone turned sideways: in its few hundred points of height the portrait stack's controls alone left the
+    /// square cover a dot (#4228).
+    private var sideways: Bool { verticalSizeClass == .compact }
+
+    /// Sideways, two columns: the cover on the left at the full height, the title and controls on the right. Lyrics
+    /// and Up Next take the right column instead, with the title (and the small cover) above the controls on the left.
+    private func landscape(_ music: MusicPlaybackSession) -> some View {
+        HStack(spacing: 28) {
+            if let panel {
+                VStack(spacing: 0) {
+                    header(music, compact: true)
+                    Spacer(minLength: 0)
+                    controls(music)
+                }
+                .frame(maxWidth: .infinity)
+                .modifier(MusicChromeFade(hidden: lyricsAlone))
+                panelView(panel, music)
+            } else {
+                coverPlace(music)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    header(music, compact: false)
+                    controls(music)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    /// Lyrics or Up Next, in the cover's place: under the title upright, the right-hand column sideways.
+    private func panelView(_ panel: Panel, _ music: MusicPlaybackSession) -> some View {
+        Group {
+            switch panel {
+            case .lyrics:
+                // The timing over the lines only when asked for in the menu (#3995): a tap on the lines or a
+                // scroll puts it away.
+                MusicNowPlayingLyrics()
+                    .simultaneousGesture(TapGesture().onEnded { hideTiming() })
+                    .onUserScroll { hideTiming(); wakeLyrics() }
+                    .overlay(alignment: .bottom) {
+                        if showsTiming, music.lyrics?.synced == true {
+                            MusicLyricsTimingBar(music: music, isPresented: $showsTiming)
+                                .padding(.bottom, 4)
+                                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+                        }
+                    }
+            case .queue: MusicUpNext()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+    }
+
+    /// The scrubber, the transport and the row of Shuffle, Lyrics, AirPlay, Up Next and Repeat: under the cover
+    /// upright, beside it sideways. No volume slider (owner, 12-12): the phone's buttons, Control Center and the
+    /// AirPlay device set the volume, and the space went to the cover and the row.
+    @ViewBuilder private func controls(_ music: MusicPlaybackSession) -> some View {
+        MusicScrubber().padding(.top, 16)
+        if panel == .lyrics {
+            // Reserve the row while the format is unavailable so the scrubber and controls stay put.
+            ZStack {
+                if let format = MusicSkinParts.format(music) {
+                    Text(format).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.75).truncationMode(.middle)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(.white.opacity(0.14), in: Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 22)
+        }
+        playbackStatus(music)
+        transport(music)
+        bottomBar(music).padding(.top, 18)
+    }
+
+    /// Shows the controls again and, with the lyrics open and the song playing, fades them after three seconds
+    /// untouched (#8165). Only with lines to read; never with VoiceOver, which reads the controls, nor while the timing
+    /// bar is up.
+    private func wakeLyrics() {
+        lyricsIdle?.cancel()
+        if lyricsAlone { withAnimation(.smooth(duration: 0.3)) { lyricsAlone = false } }
+        guard lyricsAutoHide, panel == .lyrics, store.music.isPlaying, store.music.lyrics?.lines.isEmpty == false, !showsTiming,
+              !UIAccessibility.isVoiceOverRunning else { return }
+        lyricsIdle = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, lyricsAutoHide, panel == .lyrics, store.music.isPlaying, store.music.lyrics?.lines.isEmpty == false, !showsTiming else { return }
+            withAnimation(.smooth(duration: 0.6)) { lyricsAlone = true }
+        }
+    }
+
+    private func hideTiming() {
+        guard showsTiming else { return }
+        withAnimation(.smooth) { showsTiming = false }
+    }
+
+    private var backdrop: some View {
+        LinearGradient(colors: [tint.blend(with: .black, by: 0.2), tint.blend(with: .black, by: 0.62)], startPoint: .top, endPoint: .bottom)
+    }
+
+    /// An iPhone on iOS 26 and later shows Now Playing over the whole screen, as Music does (`musicNowPlaying`).
+    /// As a sheet there, the page behind showed around its corners: a light edge at the bottom ones (#797), and light
+    /// wedges beside the top ones in the light appearance (#1153).
+    static let coversScreen: Bool = {
+        if #available(iOS 26, *) { UIDevice.current.userInterfaceIdiom == .phone } else { false }
+    }()
+    static let zoomSource = "music.nowPlaying"
+
+    /// The speeds an audiobook offers, as the video player's (#2540).
+    fileprivate static let audiobookSpeeds: [Double] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]
+    fileprivate static func speedLabel(_ speed: Double) -> String {
+        speed.formatted(.number.precision(.fractionLength(0...2))) + "×"
+    }
+
+    /// The sheet's drag indicator, drawn where the full-screen form has none: a swipe down still closes it, and a tap
+    /// on it closes too (#6645).
+    private var grabber: some View {
+        Capsule().fill(.white.opacity(0.35)).frame(width: 36, height: 5).accessibilityHidden(true)
+    }
+
+    /// The cover, drawn once over the page at the place laid out for it: large above the title, or small beside it
+    /// while a panel is open. It stays opaque and keeps its image while it moves between them.
+    private func artwork(_ music: MusicPlaybackSession) -> some View {
+        let large = panel == nil
+        return MusicLargeArtwork(url: music.track?.artwork, lookup: .song(music.track), cornerRadius: large ? 12 : 8, fades: true)
+            .shadow(color: .black.opacity(large ? 0.35 : 0.3), radius: large ? 16 : 8, y: large ? 14 : 5)
+            // As in Music, the large cover steps back while paused.
+            .scaleEffect(!large || music.isPlaying || music.busy ? 1 : 0.84)
+            .animation(.spring(response: 0.5, dampingFraction: 0.72), value: music.isPlaying)
+            .matchedGeometryEffect(id: "cover", in: cover, isSource: false)
+            .allowsHitTesting(false)
+    }
+
+    /// Where the large cover is drawn (`artwork`, which lets touches through): a tap there opens the song's album, as
+    /// the title does.
+    private func coverPlace(_ music: MusicPlaybackSession) -> some View {
+        MusicTrackLink(.album, track: music.track) { Color.clear.aspectRatio(1, contentMode: .fit).contentShape(.rect) }
+            .matchedGeometryEffect(id: "cover", in: cover)
+    }
+
+    /// Title, artist and the menu; beside the small cover's place when a panel is open.
+    private func header(_ music: MusicPlaybackSession, compact: Bool) -> some View {
+        HStack(spacing: 14) {
+            if compact {
+                Color.clear.frame(width: 64, height: 64)
+                    .matchedGeometryEffect(id: "cover", in: cover)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                // The title opens the album, the artist their page (#7269).
+                MusicTrackLink(.album, track: music.track) {
+                    Text(music.track?.title ?? "").font(compact ? .headline : .title3.weight(.bold)).lineLimit(1)
+                }
+                MusicTrackLink(.artist, track: music.track) { Text(music.track?.artistLine ?? "").lineLimit(1) }
+                    .font(compact ? .subheadline : .title3).foregroundStyle(.secondary)
+                // What the channel is sending (#6644); in the lyrics panel it moves below the scrubber.
+                if panel != .lyrics, let format = MusicSkinParts.format(music) {
+                    Text(format).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(.white.opacity(0.14), in: Capsule())
+                        .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let track = music.track {
+                FavoriteHeartButton(item: .music(track), name: track.title, iconSize: compact ? 22 : 24)
+            }
+            moreMenu(music) {
+                Image(systemName: "ellipsis").font(.system(size: compact ? 20 : 22, weight: .bold))
+                    .frame(width: 40, height: 40).background(.white.opacity(0.16), in: Circle())
+            }
+        }
+        .padding(.bottom, compact ? 14 : 0)
+    }
+
+    /// The song's menu, behind the look's own button.
+    private func moreMenu<Face: View>(_ music: MusicPlaybackSession, @ViewBuilder label: () -> Face) -> some View {
+        Menu {
+            if let track = music.track {
+                FavoriteMenuButton(item: .music(track), name: track.title)
+                Button { showsSongInfo = true } label: {
+                    Label(L10n.text("Song Info"), menuIcon: "info.circle")
+                }
+                MusicPlaylistMenu(tracks: [track])
+                MusicArtistMenu(track: track)
+                MusicAlbumMenu(track: track)
+                if let video { MusicVideoButton(video: video, track: track) }
+                MusicSongFindMenuItems(track: track)
+                Button { showsLyricsPicker = true } label: {
+                    Label(L10n.text("Choose Lyrics…"), menuIcon: "text.magnifyingglass")
+                }
+                if music.lyrics?.synced == true {
+                    Button {
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { panel = .lyrics }
+                        withAnimation(.smooth) { showsTiming = true }
+                    } label: {
+                        Label(L10n.text("Lyrics Timing…"), menuIcon: "timer")
+                    }
+                }
+                // Traditional or Simplified, whatever the app is read in (#3987).
+                if music.lyricsHaveChinese {
+                    Menu {
+                        MusicLyricsScriptPicker().pickerStyle(.inline)
+                    } label: {
+                        Label(L10n.text("Chinese Script"), menuIcon: "character")
+                    }
+                }
+                Button { showsLyricsLook = true } label: {
+                    Label(L10n.text("Lyrics Settings…"), menuIcon: "paintpalette")
+                }
+                .accessibilityIdentifier("music.lyricsLook.open")
+                Divider()
+            }
+            if music.sourceStream != nil {
+                Button { music.openInVideoPlayer() } label: { Label(L10n.text("Open in Video Player"), menuIcon: "play.rectangle") }
+            } else {
+                Button { showsChannels = true } label: { Label(L10n.text("Audio Source"), menuIcon: "antenna.radiowaves.left.and.right") }
+            }
+            // The quality playing, and another for this song or as the default (#4882); the equalizer and the rest (#1861).
+            if music.offersQuality { MusicQualityMenu() }
+            MusicSoundMenuButton { showsSound = true }
+            // A book's intro and outro, for all its chapters (#1486); never a song's.
+            if music.canSkip { SkipTimesMenuButton(session: music) { showsSkip = true } }
+            // Listening chapters play faster or slower (#2540); songs have no speed.
+            if music.offersSpeed {
+                Menu(L10n.text("Playback Speed")) {
+                    Picker(L10n.text("Playback Speed"), selection: Binding(get: { music.audiobookSpeed }, set: { music.setAudiobookSpeed($0) })) {
+                        ForEach(Self.audiobookSpeeds, id: \.self) { Text(Self.speedLabel($0)).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                }
+            }
+            if let track = music.track { MusicDownloadMenuItems(tracks: [track]) }
+            // Repeat in the menu too, not only beside Up Next, where it went unfound (#3907).
+            if music.offersRepeat { MusicRepeatPicker(music: music) }
+            // The look of this screen; also in Music Settings.
+            Picker(selection: $skin) {
+                MusicPlayerStyleChoices()
+            } label: {
+                Label(L10n.text("Player Style"), menuIcon: "paintpalette")
+            }
+            .pickerStyle(.menu)
+            SleepTimerMenu(item: music.sleepItem)
+            Button(role: .destructive) { music.stop() } label: { Label(L10n.text("Stop"), menuIcon: "xmark") }
+        } label: {
+            label()
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel(L10n.text("More"))
+        .environment(\.openRoute, .underNowPlaying(store))
+    }
+
+    /// The current playback status and sleep timer take up the same row without exposing format metadata.
+    private func playbackStatus(_ music: MusicPlaybackSession) -> some View {
+        HStack(spacing: 8) {
+            Group {
+                if let failure = music.failure {
+                    Text(failure).foregroundStyle(Brand.amber)
+                } else if music.phase == .resolving {
+                    Text(L10n.text("Finding the best channel…")).foregroundStyle(.secondary)
+                } else {
+                    Color.clear.frame(width: 20)
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            SleepTimerBadge(item: music.sleepItem)
+            Spacer(minLength: 0)
+            // An audiobook's speed, one tap away instead of two levels into the song's menu (#5675).
+            if music.offersSpeed {
+                MusicSpeedButton(music: music)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))
+            }
+        }
+        .animation(.smooth, value: SleepTimer.shared.isOn)
+        // A fixed height: the speed button's larger tap area overhangs the row instead of pushing the transport down,
+        // so the page doesn't move for an audiobook, which has it.
+        .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
+        .padding(.top, 2)
+    }
+
+    private func transport(_ music: MusicPlaybackSession) -> some View {
+        HStack {
+            Spacer()
+            // A podcast skips within the episode, as in Podcasts (#7406).
+            if music.isPodcast {
+                control("gobackward.15", size: 30, label: "Back 15 Seconds") { music.skip(by: -15) }
+            } else {
+                control("backward.fill", size: 30, label: "Previous") { music.previous() }
+            }
+            Spacer()
+            Group {
+                if music.failure != nil {
+                    control("arrow.clockwise", size: 36, label: "Retry") { music.retry() }
+                } else if music.busy && !music.isPlaying {
+                    ProgressView().appControlSize(.large).frame(width: 72, height: 72)
+                } else {
+                    control(music.isPlaying ? "pause.fill" : "play.fill", size: 44, label: music.isPlaying ? "Pause" : "Play") { music.toggle() }
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            Spacer()
+            if music.isPodcast {
+                control("goforward.30", size: 30, label: "Forward 30 Seconds") { music.skip(by: 30) }
+            } else {
+                control("forward.fill", size: 30, label: "Next") { music.next() }.disabled(!music.canAdvance)
+            }
+            Spacer()
+        }
+        .frame(height: 84)
+    }
+
+    private func control(_ symbol: String, size: CGFloat, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            // Keep the 72-point frame for even spacing, but let taps land only near the glyph:
+            // a full-frame hit area fired when viewers tapped well away from the button (#4064).
+            Image(systemName: symbol).font(.system(size: size)).frame(width: 72, height: 72)
+                .contentShape(Rectangle().inset(by: 14))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.text(label))
+    }
+
+    /// Play Order, Lyrics, AirPlay, Up Next and Repeat, evenly spaced (owner, 12-12): Shuffle and Repeat left the row over
+    /// the transport (#5783) for this one, where they are as big as its other buttons and lit the same way when on
+    /// (#6253). The Up Next panel has both too, so while it is open they step aside, keeping their places. An
+    /// audiobook has neither (#3907): the row is Lyrics, AirPlay and Up Next.
+    private func bottomBar(_ music: MusicPlaybackSession) -> some View {
+        let modes = music.offersRepeat
+        return HStack {
+            Spacer()
+            if modes {
+                MusicShuffleButton(music: music, tint: tint).modifier(MusicBarStepAside(hidden: panel == .queue))
+                Spacer()
+            }
+            toggle(.lyrics, symbol: "quote.bubble", label: "Lyrics")
+            Spacer()
+            MusicRoutePicker().frame(width: 44, height: 44)
+            Spacer()
+            toggle(.queue, symbol: "list.bullet", label: "Up Next")
+            Spacer()
+            if modes {
+                MusicRepeatButton(music: music, tint: tint).modifier(MusicBarStepAside(hidden: panel == .queue))
+                Spacer()
+            }
+        }
+        .animation(.smooth, value: panel)
+        .frame(height: 50)
+    }
+
+    private func toggle(_ target: Panel, symbol: String, label: String) -> some View {
+        let on = panel == target
+        return Button {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { panel = on ? nil : target }
+        } label: {
+            MusicBarFace(on: on, tint: tint) { Image(systemName: symbol).font(.body.weight(.semibold)) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.text(label))
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// The play order (In Order, Shuffle or Repeat One) as a submenu, and the list's repeat as a switch, in Now Playing's menu
+/// (#3907, #7890).
+struct MusicRepeatPicker: View {
+    let music: MusicPlaybackSession
+
+    var body: some View {
+        Picker(selection: Binding(get: { music.playOrder }, set: { music.setPlayOrder($0) })) {
+            ForEach(MusicPlayOrder.allCases.filter { $0 != .shuffle || (music.queue?.tracks.count ?? 0) > 1 }, id: \.self) {
+                Label($0.label, menuIcon: $0.symbol).tag($0)
+            }
+        } label: {
+            Label(L10n.text("Play Order"), menuIcon: music.playOrder.symbol)
+        }
+        .pickerStyle(.menu)
+        Toggle(isOn: Binding(get: { music.activeListRepeat }, set: { if $0 != music.activeListRepeat { music.toggleListRepeat() } })) {
+            Label(L10n.text("Repeat All"), menuIcon: "repeat")
+        }
+    }
+}
+
+/// The speed a book is playing at, beside the repeat button: a tap lists the speeds with the one in use ticked,
+/// rather than the song menu's two levels (#5675). Off 1× it lights, so a chapter left fast is noticed.
+private struct MusicSpeedButton: View {
+    let music: MusicPlaybackSession
+    private var changed: Bool { music.audiobookSpeed != 1 }
+
+    var body: some View {
+        Menu {
+            Picker(L10n.text("Playback Speed"), selection: Binding(get: { music.audiobookSpeed },
+                                                                  set: { music.setAudiobookSpeed($0) })) {
+                ForEach(MusicNowPlayingScreen.audiobookSpeeds, id: \.self) { speed in
+                    Text(MusicNowPlayingScreen.speedLabel(speed)).tag(speed)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(MusicNowPlayingScreen.speedLabel(music.audiobookSpeed))
+                .font(.caption.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(.white)
+                // Dim at 1×, bright once the chapter plays faster or slower: the row shows at a glance that it does.
+                .opacity(changed ? 1 : 0.62)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .contentShape(.rect)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .accessibilityLabel(L10n.text("Playback Speed"))
+        .accessibilityValue(MusicNowPlayingScreen.speedLabel(music.audiobookSpeed))
+        .accessibilityIdentifier("music.speedBadge")
+    }
+}
+
+/// One of the bottom row's buttons: the glyph dim on its own, or dark on a bright disc when on (a panel open, Shuffle
+/// on, Repeat All or One), so the state reads at a glance (#6253). 40-point discs in 44-point tap areas.
+private struct MusicBarFace<Glyph: View>: View {
+    let on: Bool
+    /// The cover's colour, which the glyph takes on the disc.
+    let tint: Color
+    @ViewBuilder var glyph: Glyph
+
+    var body: some View {
+        glyph
+            .foregroundStyle(on ? AnyShapeStyle(tint.blend(with: .black, by: 0.4)) : AnyShapeStyle(.secondary))
+            .frame(width: 40, height: 40)
+            .background(on ? Color.white.opacity(0.9) : .clear, in: Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .animation(.smooth(duration: 0.2), value: on)
+    }
+}
+
+/// Shuffle and Repeat while the Up Next panel, which has its own, is open: still there, so the row doesn't move.
+private struct MusicBarStepAside: ViewModifier {
+    let hidden: Bool
+    func body(content: Content) -> some View {
+        content.opacity(hidden ? 0 : 1).allowsHitTesting(!hidden).accessibilityHidden(hidden)
+    }
+}
+
+/// The play order, at the start of the bottom row (#5783, #7890): a tap moves In Order to Shuffle to Repeat One and back.
+/// In Order is the shuffle arrows unlit; Shuffle and Repeat One are lit (#6253; a pale disc first, from #6313). An
+/// audiobook keeps its chapters in order as it keeps its repeat (#3907), and one song has nothing to shuffle.
+private struct MusicShuffleButton: View {
+    let music: MusicPlaybackSession
+    let tint: Color
+
+    var body: some View {
+        let order = music.playOrder
+        Button { music.cyclePlayOrder() } label: {
+            MusicBarFace(on: order != .inOrder, tint: tint) {
+                Image(systemName: order.symbol).font(.body.weight(.semibold))
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!music.changesPlayOrder)
+        .accessibilityLabel(L10n.text("Play Order"))
+        .accessibilityValue(order.label)
+        .accessibilityHint(L10n.text("Switches to %@.", order.next(canShuffle: (music.queue?.tracks.count ?? 0) > 1, canRepeatOne: music.offersRepeat).label))
+        .accessibilityIdentifier("music.shuffleBadge")
+    }
+}
+
+/// The list's repeat, at the end of the bottom row (#4871, #7890): a tap turns starting over after the last song on or off;
+/// Repeat One moved to the play order button. Off is drawn as two arrows pointing right, so it reads apart from Repeat
+/// All; on it is lit as the play order is (#6253).
+private struct MusicRepeatButton: View {
+    private static let iconSize: CGFloat = 17
+    let music: MusicPlaybackSession
+    let tint: Color
+
+    var body: some View {
+        Button { music.toggleListRepeat() } label: {
+            MusicBarFace(on: music.activeListRepeat, tint: tint) { symbol }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.text("Repeat"))
+        .accessibilityValue(L10n.text(music.activeListRepeat ? "Repeat All" : "Repeat Off"))
+        .accessibilityHint(L10n.text("Switches to %@.", L10n.text(music.activeListRepeat ? "Repeat Off" : "Repeat All")))
+        .accessibilityIdentifier("music.repeatBadge")
+    }
+
+    @ViewBuilder private var symbol: some View {
+        if !music.activeListRepeat {
+            let arrowScale = Self.iconSize / 12
+            Canvas { context, size in
+                let lineWidth = 1.34 * arrowScale
+                let start = lineWidth / 2
+                let tip = size.width
+                let headBase = tip - 4 * arrowScale
+                let headHalfHeight = 3 * arrowScale
+                let cornerRadius = 0.65 * arrowScale
+                var shafts = Path()
+                var heads = Path()
+                for centerY in [size.height / 4, size.height * 3 / 4] {
+                    let center = CGPoint(x: headBase, y: centerY)
+                    let top = CGPoint(x: headBase, y: centerY - headHalfHeight)
+                    let point = CGPoint(x: tip, y: centerY)
+                    let bottom = CGPoint(x: headBase, y: centerY + headHalfHeight)
+                    shafts.move(to: CGPoint(x: start, y: centerY))
+                    shafts.addLine(to: CGPoint(x: headBase + start, y: centerY))
+                    heads.move(to: center)
+                    heads.addArc(tangent1End: top, tangent2End: point, radius: cornerRadius)
+                    heads.addArc(tangent1End: point, tangent2End: bottom, radius: cornerRadius)
+                    heads.addArc(tangent1End: bottom, tangent2End: center, radius: cornerRadius)
+                    heads.closeSubpath()
+                }
+                context.stroke(shafts, with: .foreground, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                context.fill(heads, with: .foreground)
+            }
+            .frame(width: 13 * arrowScale, height: 12 * arrowScale)
+        } else {
+            Image(systemName: "repeat")
+                .font(.system(size: Self.iconSize, weight: .semibold))
+        }
+    }
+}
+
+/// The device volume, drawn like the scrubber: a thin bar between a quiet and a loud speaker that
+/// thickens while dragged and follows the volume buttons. The system's own slider draws nothing in
+/// the Simulator and looks unlike the rest; a hidden copy of it carries the changes, as players
+/// do, and while it is on screen the system's volume overlay stays away.
+struct MusicVolumeSlider: View {
+    @State private var level = Double(AVAudioSession.sharedInstance().outputVolume)
+    @State private var dragging = false
+    @State private var system = SystemSlider()
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.22))
+                    Capsule().fill(.white.opacity(dragging ? 1 : 0.78)).frame(width: max(0, proxy.size.width * level))
+                }
+                .frame(height: dragging ? 12 : 7)
+                .frame(maxHeight: .infinity)
+                .contentShape(.rect)
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        dragging = true
+                        level = min(1, max(0, value.location.x / proxy.size.width))
+                        system.set(level)
+                    }
+                    .onEnded { _ in dragging = false })
+                .animation(.easeOut(duration: 0.15), value: dragging)
+            }
+            .frame(height: 22)
+            Image(systemName: "speaker.wave.3.fill")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(height: 40)
+        .background { HiddenVolumeView(system: system).frame(width: 1, height: 1).opacity(0.01) }
+        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume)) { volume in
+            if !dragging { withAnimation(.easeOut(duration: 0.15)) { level = Double(volume) } }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.text("Volume"))
+        .accessibilityValue(Text(level, format: .percent.precision(.fractionLength(0))))
+        .accessibilityAdjustableAction { direction in
+            level = min(1, max(0, level + (direction == .increment ? 0.0625 : -0.0625)))
+            system.set(level)
+        }
+    }
+
+    /// The system slider inside the hidden volume view, once it exists.
+    @MainActor final class SystemSlider {
+        weak var slider: UISlider?
+        func set(_ value: Double) { slider?.setValue(Float(value), animated: false); slider?.sendActions(for: .valueChanged) }
+    }
+
+    /// Also carries the player's slides up and down for the volume.
+    struct HiddenVolumeView: UIViewRepresentable {
+        let system: SystemSlider
+        func makeUIView(context: Context) -> MPVolumeView {
+            let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            // Since iOS 26 the slider's knob is Liquid Glass, which shows through the near-zero opacity as a faint
+            // capsule while the volume changes: in the middle of the player on every slide up or down. No knob, no capsule.
+            view.setVolumeThumbImage(UIImage(), for: .normal)
+            system.slider = view.subviews.compactMap { $0 as? UISlider }.first
+            return view
+        }
+        func updateUIView(_ view: MPVolumeView, context: Context) {
+            if system.slider == nil { system.slider = view.subviews.compactMap { $0 as? UISlider }.first }
+        }
+    }
+}
+
+/// The system's AirPlay button.
+struct MusicRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = UIColor.white.withAlphaComponent(0.6)
+        view.activeTintColor = .white
+        view.prioritizesVideoDevices = false
+        return view
+    }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+
+extension EnvironmentValues {
+    /// Where Now Playing zooms out of and back into on an iPhone: the mini player (`musicNowPlaying`).
+    @Entry var nowPlayingZoom: Namespace.ID? = nil
+}
+
+extension View {
+    /// Now Playing over the app. An iPhone on iOS 26 and later shows it full screen, as Music does: it zooms out of the
+    /// mini player and a swipe down puts it back. Elsewhere it is a sheet, which swiping down closes too.
+    @ViewBuilder func musicNowPlaying(isPresented: Binding<Bool>, zoom: Namespace.ID) -> some View {
+        if #available(iOS 26, *), MusicNowPlayingScreen.coversScreen {
+            fullScreenCover(isPresented: isPresented) {
+                MusicNowPlayingOpening { MusicNowPlayingScreen() }
+                    .navigationTransition(.zoom(sourceID: MusicNowPlayingScreen.zoomSource, in: zoom))
+            }
+            .environment(\.nowPlayingZoom, zoom)
+        } else {
+            sheet(isPresented: isPresented) { MusicNowPlayingOpening { MusicNowPlayingScreen() }.nowPlayingSheetSize() }
+        }
+    }
+
+    /// The sheet's own ground under Now Playing, from iOS 18. On iOS 17 a presentation background of its own,
+    /// gradient or plain colour, kept the sheet laying itself out without end as it came up: the app froze at full CPU
+    /// with its memory climbing by over 100 MB a second until the system stopped it (#6432, #6375). There the page's
+    /// backdrop, which fills the whole sheet, is all that shows. Every style goes through here: the skins set
+    /// their own grounds on the same sheet, and the loop was the sheet's, not the standard layout's.
+    @ViewBuilder func nowPlayingSheetGround<Ground: View>(@ViewBuilder _ ground: () -> Ground) -> some View {
+        if #available(iOS 18, *) { presentationBackground(content: ground) } else { self }
+    }
+
+    /// On iPad the sheet is page-sized from iOS 18, so the cover is large as in Music, not a small form (#3664).
+    @ViewBuilder fileprivate func nowPlayingSheetSize() -> some View {
+        if #available(iOS 18, *), UIDevice.current.userInterfaceIdiom == .pad { presentationSizing(.page) } else { self }
+    }
+}
+
+/// Now Playing while it opens (owner, 12-07): the zoom out of the mini player, or the sheet sliding up, carries only the
+/// loading dots on the player's own ground. The player itself, with its style's cover and backdrop, lyrics, Up Next and
+/// Turntable's 3D deck, is built once the screen has landed and fades in over the dots. Built in the first frame of
+/// the zoom, it held the animation for 170 to 310 ms (`-qaFrameGaps`, iPhone simulator, -O build). Closing keeps the
+/// player as it is: nothing is built again on the way down. The classic (Standard) skin skips the wait: it needs no
+/// initialization, so it shows at once with no centered loading (#6177).
+private struct MusicNowPlayingOpening<Player: View>: View {
+    @ViewBuilder var player: () -> Player
+    @State private var phase = Phase.opening
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    /// The dots alone, then the player fading in over them, then the player alone (the dots and their clock gone).
+    private enum Phase { case opening, fading, open }
+
+    /// Whether this opening needs the wait: the classic (Standard) layout needs no initialization — no 3D deck to
+    /// build — so it shows at once. The other styles keep the wait. Sideways, Glass and Studio show the standard
+    /// layout too (the same rule as MusicNowPlayingWait.shown), so they skip the wait as well; only the Turntable
+    /// deck keeps it sideways. This only gates what is visible: the phase machine below still runs to .open, so
+    /// switching to another style later cannot strand the player on the wait screen.
+    private var needsWait: Bool {
+        let skin = MusicSkinAccess.shared.showing
+        let shown = verticalSizeClass == .compact && skin != .turntable ? MusicPlayerSkin.standard : skin
+        return shown != .standard
+    }
+
+    var body: some View {
+        ZStack {
+            if needsWait && phase != .open {
+                MusicNowPlayingWait(skin: MusicSkinAccess.shared.showing, sideways: verticalSizeClass == .compact)
+            }
+            if !needsWait || phase != .opening {
+                player().transition(.opacity)
+            }
+        }
+        .background {
+            PresentationLanded {
+                guard phase == .opening else { return }
+                #if DEBUG
+                QAFrameGaps.note("now playing: landed, player in") // with -qaFrameGaps
+                #endif
+                withAnimation(.easeOut(duration: 0.25)) { phase = .fading } completion: { phase = .open }
+            }
+        }
+    }
+}
+
+/// The dots, or Classic's spinner (Settings › Playback › Loading Animation), on the ground the style draws on: the
+/// cover's colour for Standard, black for Glass and Turntable, Studio's ground.
+private struct MusicNowPlayingWait: View {
+    let skin: MusicPlayerSkin
+    let sideways: Bool
+    @Environment(Store.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    @State private var tint = Color(white: 0.24)
+
+    /// Sideways, Glass and Studio show the standard layout (MusicNowPlayingScreen).
+    private var shown: MusicPlayerSkin { sideways && skin != .turntable ? .standard : skin }
+    private var light: Bool { shown == .studio && scheme == .light }
+
+    var body: some View {
+        ZStack {
+            ground.ignoresSafeArea()
+            if LoadingStyle.isClassic {
+                ProgressView().controlSize(.large).tint(light ? .black : .white)
+            } else if light {
+                // The dots are white; on Studio's light ground they are drawn dark.
+                BreathingField(pattern: .current).colorInvert().opacity(0.6).ignoresSafeArea()
+            } else {
+                BreathingField(pattern: .current).ignoresSafeArea()
+            }
+        }
+        .preferredColorScheme(MusicNowPlayingScreen.coversScreen && shown != .studio ? .dark : nil)
+        .task(id: store.music.track?.artwork) {
+            // The colour the standard player's ground starts from, when the cover gives one in time.
+            guard shown == .standard, let url = store.music.track?.artwork, let color = await PosterPalette.average(url) else { return }
+            withAnimation(.easeInOut(duration: 0.3)) { tint = color }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(L10n.text("Now Playing"))
+    }
+
+    @ViewBuilder private var ground: some View {
+        switch shown {
+        case .studio: MusicStudioLook.ground
+        case .glass, .turntable: Color.black
+        case .standard:
+            LinearGradient(colors: [tint.blend(with: .black, by: 0.2), tint.blend(with: .black, by: 0.62)], startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+
+/// Calls `landed` once the screen it is in has come to rest. The zoom out of the mini player takes about a second to
+/// report itself finished, but its last 0.6 s or so move the screen by less than a point. So while it runs, a display
+/// link follows the shape the screen is drawn in (the window's layer whose size is being animated up to the whole
+/// window) and calls as soon as that shape is within a point or two of full screen. UIKit's end of the presentation
+/// (sheets; a zoom drawn some other way), a screen that came on with no animation, or a second's wait cover the rest.
+private struct PresentationLanded: UIViewControllerRepresentable {
+    let landed: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller(landed: landed) }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.landed = landed }
+
+    final class Controller: UIViewController {
+        var landed: @MainActor () -> Void
+        private var link: CADisplayLink?
+        private weak var shape: CALayer?
+        private var searchDeadline: CFTimeInterval = 0
+        private var fallback: Task<Void, Never>?
+
+        init(landed: @escaping @MainActor () -> Void) {
+            self.landed = landed
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func loadView() {
+            view = UIView()
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            // UIKit finds the presentation's coordinator from this child.
+            if let coordinator = transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] context in
+                    if !context.isCancelled { self?.land() }
+                }
+                link?.invalidate()
+                let link = CADisplayLink(target: self, selector: #selector(follow))
+                link.add(to: .main, forMode: .common)
+                self.link = link
+                searchDeadline = 0
+            }
+            fallback?.cancel()
+            fallback = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                self?.land()
+            }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            land()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            stop()
+        }
+
+        @objc private func follow() {
+            guard let window = view.window else { return }
+            let full = window.layer.bounds.size
+            if shape == nil {
+                // Looked for briefly as the zoom gets going; not found, UIKit's end decides.
+                if searchDeadline == 0 { searchDeadline = CACurrentMediaTime() + 0.35 }
+                guard CACurrentMediaTime() < searchDeadline else { return }
+                shape = Self.growing(in: window.layer, to: full)
+            }
+            guard let drawn = shape?.presentation()?.bounds.size else { return }
+            if drawn.width >= full.width - 1.5, drawn.height >= full.height - 1.5 {
+                land()
+            }
+        }
+
+        /// The layer whose size is being animated, now at least a third of the window but not yet all of it.
+        private static func growing(in layer: CALayer, to full: CGSize) -> CALayer? {
+            // The zoom animates a "match-bounds" key, and that layer's own bounds stay zero while it runs (iOS 27
+            // simulator): match the key's end, and don't ask for the model size to be full screen.
+            if let keys = layer.animationKeys(), keys.contains(where: { $0.hasSuffix("bounds") || $0.hasPrefix("bounds.size") }),
+               let size = layer.presentation()?.bounds.size,
+               size.width > full.width / 3, size.height > full.height / 3,
+               size.width < full.width - 1.5 || size.height < full.height - 1.5 {
+                return layer
+            }
+            for sublayer in layer.sublayers ?? [] {
+                if let found = growing(in: sublayer, to: full) { return found }
+            }
+            return nil
+        }
+
+        private func land() {
+            stop()
+            landed()
+        }
+
+        private func stop() {
+            link?.invalidate()
+            link = nil
+            fallback?.cancel()
+        }
+    }
+}
+
+/// Marks the mini player as the place Now Playing zooms from, where it is shown full screen.
+struct NowPlayingZoomSource: ViewModifier {
+    @Environment(\.nowPlayingZoom) private var zoom
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *), let zoom {
+            content.matchedTransitionSource(id: MusicNowPlayingScreen.zoomSource, in: zoom)
+        } else {
+            content
+        }
+    }
+}
+private extension View {
+    /// Runs `action` when a finger starts scrolling the scroll view in here, not when it follows the song. iOS 17
+    /// can't tell, so there only a tap or the time puts the lyrics' timing away.
+    @ViewBuilder func onUserScroll(_ action: @escaping () -> Void) -> some View {
+        if #available(iOS 18, *) {
+            onScrollPhaseChange { _, phase in if phase == .interacting { action() } }
+        } else {
+            self
+        }
+    }
+}
+
+/// Whether the title, scrubber and buttons fade over the lyrics while a song plays (#8165). Off by default: the
+/// controls stay as they always were until the listener switches it on in Music Settings.
+enum MusicLyricsAutoHide {
+    static let key = "musicLyricsAutoHide"
+}
+
+/// The title, scrubber and buttons beside the lyrics, faded while the lines are left alone (#8165): they keep their
+/// places, so the lines don't jump, and take no touches while hidden.
+private struct MusicChromeFade: ViewModifier {
+    let hidden: Bool
+    func body(content: Content) -> some View {
+        content.opacity(hidden ? 0 : 1).allowsHitTesting(!hidden).accessibilityHidden(hidden)
+    }
+}
+#endif

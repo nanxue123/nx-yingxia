@@ -1,0 +1,7 @@
+"CFBundleDisplayName" = "nx眏匣";
+"CFBundleName" = "nx眏匣";
+"NSLocalNetworkUsageDescription" = "Connect to the local media and subscription services you configure, find nx眏匣 on your other devices, and receive links you send from a phone.";
+"NSPhotoLibraryAddUsageDescription" = "Adds frames you save from videos, and sign-in codes, to Photos.";
+"NSFaceIDUsageDescription" = "Unlocks nx眏匣 and its locked profiles.";
+"NSMicrophoneUsageDescription" = "Lets you speak to the assistant instead of typing.";
+"NSSpeechRecognitionUsageDescription" = "Turns what you say to the assistant into text.";

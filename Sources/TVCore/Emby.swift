@@ -1,0 +1,524 @@
+import Foundation
+
+/// Emby and Jellyfin media servers in Cloud Files. Jellyfin began as a fork of Emby and keeps its
+/// API, so one client serves both: sign in with the account (`/Users/AuthenticateByName`), browse the
+/// user's libraries and their items as folders, and play a file as the server stores it
+/// (`/Videos/{id}/stream?static=true`) through `CloudStreams`, with the server's posters beside the names.
+/// Sign-ins last as long as the app runs; an expired one signs in again, once.
+public actor Emby {
+    public static let shared = Emby()
+    private let session: URLSession
+    private var signIns: [String: SignIn] = [:]
+    /// A sign-in under way, which the server's other requests wait for instead of each signing in.
+    private var signingIn: [String: Task<SignIn, Error>] = [:]
+    /// Accounts a server just turned away, by server, and until when requests don't ask it again: one
+    /// install asked twenty times in 13 seconds (#1253), what shared servers lock accounts out for.
+    private var refused: [String: (account: String, until: Date)] = [:]
+    static let refusalPause: TimeInterval = 60
+    /// Each server's libraries by id, with the kind of item a library of their type lists (`itemTypes`).
+    private var libraries: [String: [String: String]] = [:]
+
+    struct SignIn: Equatable { var token: String; var user: String }
+
+    init(session: URLSession? = nil) {
+        self.session = session ?? {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 20
+            return URLSession(configuration: configuration)
+        }()
+    }
+
+    /// The Emby or Jellyfin server at `url`, or nil when nothing there answers like one. The address
+    /// may be the one the web app opens at (`http://nas:8096/web/index.html#!/home`), or have the
+    /// path a reverse proxy serves the server under (`https://host/emby`).
+    public static func probe(_ url: URL, session: URLSession = .shared) async -> AListServer? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let host = url.host(),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? "") else { return nil }
+        var segments = parts.path.split(separator: "/").map(String.init)
+        if let web = segments.firstIndex(where: { $0.lowercased() == "web" }) { segments.removeSubrange(web...) }
+        parts.path = segments.map { "/" + $0 }.joined()
+        parts.query = nil; parts.fragment = nil; parts.user = nil; parts.password = nil
+        guard let base = parts.string, let endpoint = URL(string: base + "/System/Info/Public") else { return nil }
+        var request = URLRequest(url: endpoint, timeoutInterval: 8)
+        request.setValue(HTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await session.data(for: request),
+              let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              info["Id"] is String, info["Version"] is String else { return nil }
+        let name = (info["ServerName"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return AListServer(name: name.isEmpty ? host : name, address: base, kind: .emby)
+    }
+
+    /// Checks a server before it is saved: the account signs in, even one turned away a moment ago, and its
+    /// libraries list.
+    public func check(_ server: AListServer) async throws {
+        signIns[server.id] = try await signIn(server)
+        _ = try await list(server, id: server.root)
+    }
+
+    /// The root ("/") lists the user's libraries; any other folder is an item whose children list:
+    /// a library's films or series, a series' seasons, a season's episodes. A film or series library
+    /// lists every film or series in it, as the server's own apps do, however its folders nest them
+    /// (#1063); other libraries (home videos, mixed content) list folder by folder.
+    func list(_ server: AListServer, id: String) async throws -> [CloudFile] {
+        if id == "/" { return try await views(server) }
+        return try await items(server, id: id).files
+    }
+
+    /// One page of a folder, for its page as a source: a film or series library's titles `size` at a time, so a
+    /// library of thousands opens at once rather than after one answer listing them all, which a slow server
+    /// didn't give within the time allowed (#1208). Other folders list whole, on their first page.
+    func page(_ server: AListServer, id: String, page: Int, size: Int) async throws -> (files: [CloudFile], pages: Int) {
+        if id != "/", libraries[server.id] == nil { _ = try? await views(server) }
+        guard id != "/", libraries[server.id]?[id] != nil else { return (page == 1 ? try await list(server, id: id) : [], 1) }
+        let found = try await items(server, id: id, start: (page - 1) * size, limit: size)
+        return (found.files, max(1, (found.total + size - 1) / size))
+    }
+
+    /// A folder's items, from `start` and at most `limit` of them when given, and how many it has in all.
+    private func items(_ server: AListServer, id: String, start: Int? = nil, limit: Int? = nil) async throws -> (files: [CloudFile], total: Int) {
+        if libraries[server.id] == nil { _ = try? await views(server) }
+        // Emby names an item's container only when asked; Jellyfin ignores the field and always does. A folder's
+        // media sources too, so an episode kept in several versions lists each (#3930); not a whole library's, where
+        // they would make a page of fifty titles many times larger (a film's versions list on its page, `versions`).
+        var query = ["ParentId": id, "Fields": "Path,Container,MediaSources", "SortBy": "SortName"]
+        if let types = libraries[server.id]?[id] {
+            query["Fields"] = "Path,Container"
+            query["Recursive"] = "true"; query["IncludeItemTypes"] = types
+            // Only the poster is shown: the rest would make a library of thousands much larger. The user's data stays:
+            // a few fields an item, it marks what was watched.
+            query["EnableImageTypes"] = "Primary"; query["ImageTypeLimit"] = "1"
+        }
+        if let start, let limit { query["StartIndex"] = String(start); query["Limit"] = String(limit) }
+        let answer = try await call(server, query: query) { "/Users/\($0)/Items" } as? [String: Any]
+        let files = (answer?["Items"] as? [[String: Any]] ?? []).flatMap { Self.files($0, server: server) }
+        return (files, (answer?["TotalRecordCount"] as? NSNumber)?.intValue ?? files.count)
+    }
+
+    /// The user's libraries, remembering which list their films or series as a whole.
+    private func views(_ server: AListServer) async throws -> [CloudFile] {
+        try await viewItems(server).compactMap { Self.file($0, server: server) }
+    }
+
+    /// The user's libraries as the server lists them, remembering which list their films or series as a whole.
+    private func viewItems(_ server: AListServer) async throws -> [[String: Any]] {
+        let answer = try await call(server) { "/Users/\($0)/Views" }
+        let items = (answer as? [String: Any])?["Items"] as? [[String: Any]] ?? []
+        libraries[server.id] = items.reduce(into: [:]) { kinds, item in
+            if let id = item["Id"] as? String, let types = Self.itemTypes[(item["CollectionType"] as? String ?? "").lowercased()] { kinds[id] = types }
+        }
+        return items
+    }
+
+    /// What a library of each type lists, by its `CollectionType`.
+    static let itemTypes = ["movies": "Movie", "tvshows": "Series", "musicvideos": "MusicVideo"]
+
+    // MARK: Libraries as poster walls (#7237, #6322, #5154)
+
+    /// The user's libraries with their pictures, for the server's home. Live TV, which doesn't list here, is left out.
+    public func mediaLibraries(_ server: AListServer) async throws -> [MediaLibrary] {
+        try await viewItems(server).compactMap { Self.library($0, server: server) }
+    }
+
+    static func library(_ item: [String: Any], server: AListServer) -> MediaLibrary? {
+        guard let id = item["Id"] as? String, let name = (item["Name"] as? String)?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return nil }
+        let kind = (item["CollectionType"] as? String ?? "").lowercased()
+        guard kind != "livetv" else { return nil }
+        let tag = (item["ImageTags"] as? [String: Any])?["Primary"] as? String
+        return MediaLibrary(id: id, name: name, kind: kind, artwork: image(id, tag: tag, server: server, size: ("maxWidth", 640)))
+    }
+
+    /// An item's picture at the size it is drawn, not the original the server keeps: the server scales it. No token in the
+    /// address: the poster loader sends the sign-in's (`MediaServerArtwork`), so history and backups never keep it.
+    static func image(_ id: String, tag: String?, server: AListServer, size: (name: String, pixels: Int)) -> URL? {
+        guard let tag, var image = URLComponents(string: server.address + "/Items/\(id)/Images/Primary") else { return nil }
+        image.queryItems = [URLQueryItem(name: "tag", value: tag), URLQueryItem(name: size.name, value: String(size.pixels))]
+        return image.url
+    }
+
+    /// The height a wall's posters load at: sharp in a phone's three columns and on a TV's wall, and a fraction of the
+    /// originals, which run to several thousand pixels.
+    static let wallPosterHeight = 540
+    /// Titles a wall asks for at a time.
+    public static let wallPageSize = 60
+
+    /// A page of titles and how many there are in all: a library's films or series in `order`; with a `term`, the titles
+    /// whose names hold it, in `library` or, without one, in all of the user's libraries in the server's order of relevance.
+    public func titles(_ server: AListServer, library: MediaLibrary?, term: String = "", order: MediaLibraryOrder = .standard,
+                       start: Int, limit: Int = wallPageSize) async throws -> (titles: [MediaLibraryTitle], total: Int) {
+        let query = Self.titlesQuery(library: library, term: term, order: order, start: start, limit: limit)
+        let answer = try await call(server, query: query) { "/Users/\($0)/Items" } as? [String: Any]
+        let titles = (answer?["Items"] as? [[String: Any]] ?? []).compactMap { Self.title($0, server: server) }
+        return (titles, (answer?["TotalRecordCount"] as? NSNumber)?.intValue ?? titles.count)
+    }
+
+    static func titlesQuery(library: MediaLibrary?, term: String, order: MediaLibraryOrder, start: Int, limit: Int) -> [String: String] {
+        // Only the poster: the rest of an item's pictures would make a page of sixty much larger.
+        var query = ["Recursive": "true", "IncludeItemTypes": library.flatMap { itemTypes[$0.kind] } ?? "Movie,Series,Video,MusicVideo",
+                     "Fields": "Path,Container,ProductionYear", "EnableImageTypes": "Primary", "ImageTypeLimit": "1",
+                     "StartIndex": String(start), "Limit": String(limit)]
+        if let library { query["ParentId"] = library.id }
+        let term = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty { query["SearchTerm"] = term }
+        if term.isEmpty || library != nil {
+            query["SortBy"] = order.sort.field
+            query["SortOrder"] = order.ascending ? "Ascending" : "Descending"
+        }
+        return query
+    }
+
+    /// A film or series as a wall's poster: the file it opens as, with its poster at the wall's size.
+    static func title(_ item: [String: Any], server: AListServer) -> MediaLibraryTitle? {
+        guard let file = file(item, server: server, posterHeight: wallPosterHeight) else { return nil }
+        let name = (item["Name"] as? String)?.trimmingCharacters(in: .whitespaces) ?? file.name
+        return MediaLibraryTitle(file: file, name: name, year: (item["ProductionYear"] as? NSNumber)?.intValue,
+                                 rating: (item["CommunityRating"] as? NSNumber)?.doubleValue)
+    }
+
+    /// Films, series and videos in the user's libraries whose names hold `term`.
+    func search(_ server: AListServer, _ term: String, page: Int, size: Int) async throws -> (files: [CloudFile], total: Int) {
+        let answer = try await call(server, query: ["SearchTerm": term, "Recursive": "true", "IncludeItemTypes": "Movie,Series,Video,MusicVideo",
+                                                    "Fields": "Path,MediaSources", "StartIndex": String((page - 1) * size), "Limit": String(size)]) {
+            "/Users/\($0)/Items"
+        } as? [String: Any]
+        let files = (answer?["Items"] as? [[String: Any]] ?? []).flatMap { Self.files($0, server: server) }
+        return (files, (answer?["TotalRecordCount"] as? NSNumber)?.intValue ?? files.count)
+    }
+
+    /// The versions of a film or episode the server keeps as one item (#3930): a 4K file and a 1080p one, say. Each is a
+    /// file of its own, named with what tells it apart ("Heat (1995) · 4K.mkv"), that plays its own media source. An
+    /// item with one version is that one file.
+    static func files(_ item: [String: Any], server: AListServer) -> [CloudFile] {
+        guard let file = file(item, server: server) else { return [] }
+        let sources = (item["MediaSources"] as? [[String: Any]] ?? []).filter { $0["Id"] is String }
+        guard !file.isFolder, sources.count > 1 else { return [file] }
+        let name = file.name as NSString
+        let base = name.pathExtension.isEmpty ? file.name : name.deletingPathExtension
+        let labels = versionLabels(sources)
+        return zip(sources, labels).map { source, label in
+            let type = Self.type(path: source["Path"] as? String, container: source["Container"] as? String)
+                ?? (name.pathExtension.isEmpty ? nil : name.pathExtension)
+            return CloudFile(id: versionID(file.id, source: source["Id"] as? String ?? ""), name: base + " · " + label + (type.map { "." + $0 } ?? ""),
+                             isFolder: false, size: Self.stored(source) ? (source["Size"] as? NSNumber)?.int64Value ?? 0 : 0,
+                             artwork: file.artwork, title: file.title, watched: file.watched)
+        }
+    }
+
+    /// What tells each version apart: its picture's size (4K, 1080P), with HDR when it is; else the name the server
+    /// gives it. Two that would read the same add the server's name, then their place in the list.
+    static func versionLabels(_ sources: [[String: Any]]) -> [String] {
+        let named = sources.map { ($0["Name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+        let labels = sources.enumerated().map { index, source -> String in
+            let video = (source["MediaStreams"] as? [[String: Any]])?.first { $0["Type"] as? String == "Video" }
+            let size = PlaybackInfo.sizeName(width: (video?["Width"] as? NSNumber)?.intValue ?? 0, height: (video?["Height"] as? NSNumber)?.intValue ?? 0)
+            let range = (video?["VideoRange"] as? String)?.uppercased()
+            let hdr = range.map { $0 != "SDR" && !$0.isEmpty } ?? false
+            if let size { return hdr ? size + " HDR" : size }
+            return named[index].isEmpty ? String(index + 1) : named[index]
+        }
+        return labels.enumerated().map { index, label in
+            guard labels.filter({ $0 == label }).count > 1 else { return label }
+            let name = named[index]
+            return !name.isEmpty && name != label ? label + " " + name : label + " (\(index + 1))"
+        }
+    }
+
+    /// A version's file id: the item's, then its media source's.
+    static func versionID(_ item: String, source: String) -> String { item + versionMark + source }
+    static let versionMark = "@"
+    /// The item and, for one version of it, the media source a file id names.
+    static func split(_ id: String) -> (item: String, source: String?) {
+        guard let mark = id.range(of: versionMark) else { return (id, nil) }
+        return (String(id[..<mark.lowerBound]), String(id[mark.upperBound...]))
+    }
+
+    /// A film's versions, for its page, when the server keeps more than one; nil when it keeps one.
+    func versions(_ server: AListServer, id: String) async throws -> [CloudFile]? {
+        guard Self.split(id).source == nil else { return nil }
+        let item = try await call(server) { "/Users/\($0)/Items/\(id)" } as? [String: Any] ?? [:]
+        let files = Self.files(item, server: server)
+        return files.count > 1 ? files : nil
+    }
+
+    /// An item as a file: folders by their name, and media by a name ending in the extension of
+    /// the file the server keeps, which says how it plays. A video whose file the server doesn't show
+    /// (a `.strm` naming an address, or a path kept from this user) still plays: the player reads its
+    /// container from its first bytes. Episodes lead with their number so the season lists in order. Its poster loads at
+    /// `posterHeight`: a list row's thumbnail, or a wall's poster.
+    static func file(_ item: [String: Any], server: AListServer, posterHeight: Int = 240) -> CloudFile? {
+        guard let id = item["Id"] as? String, var name = (item["Name"] as? String)?.trimmingCharacters(in: .whitespaces),
+              !name.isEmpty, item["CollectionType"] as? String != "livetv" else { return nil }
+        let isFolder = item["IsFolder"] as? Bool ?? false
+        let source = (item["MediaSources"] as? [[String: Any]])?.first
+        if !isFolder {
+            if item["Type"] as? String == "Episode", let number = item["IndexNumber"] as? Int { name = "\(number). \(name)" }
+            if item["Type"] as? String == "Movie", let year = item["ProductionYear"] as? Int, !name.contains(String(year)) { name += " (\(year))" }
+            if let type = Self.type(path: source?["Path"] as? String ?? item["Path"] as? String,
+                                    container: source?["Container"] as? String ?? item["Container"] as? String)
+                ?? (item["MediaType"] as? String == "Video" ? "mp4" : nil) { name += "." + type }
+        }
+        let artwork = image(id, tag: (item["ImageTags"] as? [String: Any])?["Primary"] as? String, server: server, size: ("maxHeight", posterHeight))
+        // Derive a human-readable title for history / Continue Watching:
+        //   Episode  → series name (e.g. "Breaking Bad")
+        //   Movie    → movie name without the year suffix we just appended
+        //   Video    → item name as returned by the server (without file extension)
+        //   Folder   → no title (folder name used as fallback elsewhere)
+        let title: String?
+        if !isFolder {
+            switch item["Type"] as? String {
+            case "Episode":
+                title = (item["SeriesName"] as? String)?.trimmingCharacters(in: .whitespaces)
+            case "Movie":
+                title = (item["Name"] as? String)?.trimmingCharacters(in: .whitespaces)
+            default:
+                title = (item["Name"] as? String)?.trimmingCharacters(in: .whitespaces)
+            }
+        } else {
+            title = nil
+        }
+        let played = (item["UserData"] as? [String: Any])?["Played"] as? Bool ?? false
+        return CloudFile(id: id, name: name, isFolder: isFolder, size: Self.stored(source) ? (source?["Size"] as? NSNumber)?.int64Value ?? 0 : 0,
+                         artwork: artwork, title: title, watched: played ? true : nil)
+    }
+
+    // MARK: Watch progress
+
+    /// Where the user is in an item, as the server keeps it (`UserData`): the position in ticks of 100 ns, whether
+    /// it was played, and when.
+    func state(_ server: AListServer, id: String) async throws -> MediaServerState {
+        let item = try await call(server) { "/Users/\($0)/Items/\(Self.split(id).item)" } as? [String: Any] ?? [:]
+        return Self.state(item)
+    }
+
+    static func state(_ item: [String: Any]) -> MediaServerState {
+        let data = item["UserData"] as? [String: Any] ?? [:]
+        let ticks = (data["PlaybackPositionTicks"] as? NSNumber)?.doubleValue ?? 0
+        let length = (item["RunTimeTicks"] as? NSNumber)?.doubleValue
+        return MediaServerState(position: ticks / ticksPerSecond, duration: length.map { $0 / ticksPerSecond },
+                                watched: data["Played"] as? Bool ?? false, updatedAt: (data["LastPlayedDate"] as? String).flatMap(date))
+    }
+
+    static let ticksPerSecond: Double = 10_000_000
+
+    /// "2026-12-01T10:00:00.1234567Z": the servers write seven decimals, which the ISO 8601 parser doesn't read.
+    static func date(_ text: String) -> Date? {
+        var text = text
+        if let dot = text.firstIndex(of: ".") {
+            let zone = text[dot...].firstIndex { $0 == "Z" || $0 == "+" || $0 == "-" } ?? text.endIndex
+            text.removeSubrange(dot..<zone)
+        }
+        return ISO8601DateFormatter().date(from: text)
+    }
+
+    /// Tells the server where playback is: it started (`/Sessions/Playing`), goes on or paused
+    /// (`/Sessions/Playing/Progress`), or stopped (`/Sessions/Playing/Stopped`, which marks the item played past
+    /// the server's own threshold, 90% by default).
+    func report(_ server: AListServer, id: String, _ report: MediaServerReport) async throws {
+        let (path, body) = Self.request(id: id, report)
+        try await post(server, path, body: body)
+    }
+
+    /// The request a report makes: its path and JSON body.
+    static func request(id: String, _ report: MediaServerReport) -> (String, Data) {
+        let (item, source) = split(id)
+        var body: [String: Any] = ["ItemId": item, "PositionTicks": Int64((report.position * ticksPerSecond).rounded())]
+        let path: String
+        switch report.event {
+        case .stop: path = "/Sessions/Playing/Stopped"
+        case .start:
+            path = "/Sessions/Playing"
+            body["IsPaused"] = false; body["CanSeek"] = true; body["PlayMethod"] = "DirectPlay"
+        case .progress, .pause, .resume:
+            path = "/Sessions/Playing/Progress"
+            body["IsPaused"] = report.event == .pause; body["CanSeek"] = true; body["PlayMethod"] = "DirectPlay"
+            body["EventName"] = switch report.event { case .pause: "Pause"; case .resume: "Unpause"; default: "TimeUpdate" }
+        }
+        if let source { body["MediaSourceId"] = source }
+        return (path, (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data())
+    }
+
+    /// POSTs JSON as the signed-in user, signing in again, once, when the server no longer takes the token.
+    private func post(_ server: AListServer, _ path: String, body: Data, retry: Bool = true) async throws {
+        let signIn = try await signedIn(server)
+        guard let url = URL(string: server.address + path) else { throw TVError.invalidURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        Self.headers(server, token: signIn.token).forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let (_, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401, retry {
+            signIns[server.id] = nil
+            return try await post(server, path, body: body, retry: false)
+        }
+        Diagnostics.shared.record(.debug, "files", "emby POST \(path) status=\(status)")
+        guard (200..<300).contains(status) else { throw TVError.http(status) }
+    }
+
+    /// The extension of the file the server keeps, else one for the container it names (Jellyfin
+    /// names an MP4's as FFmpeg does, "mov,mp4,m4a,3gp,3g2,mj2"). A `.strm`'s media source has the
+    /// address it names as its path, query and all, and "strm" as its container until played.
+    static func type(path: String?, container: String?) -> String? {
+        var file = path ?? ""
+        if let address = URLComponents(string: file), address.host != nil { file = address.path }
+        let type = (file as NSString).pathExtension.lowercased()
+        if !type.isEmpty, type.count <= 5, type != "strm" { return type }
+        let names = (container ?? "").lowercased().split(separator: ",").map(String.init).filter { $0 != "strm" }
+        if names.contains("mp4") { return "mp4" }
+        guard let first = names.first else { return nil }
+        return ["matroska": "mkv", "mpegts": "ts", "mpeg": "mpg"][first] ?? first
+    }
+
+    func stream(_ server: AListServer, id: String, name: String) async throws -> URL {
+        guard CloudFile.playsOriginal(name) else { throw CloudFilesError.unsupportedFormat((name as NSString).pathExtension) }
+        let source = try await source(server, id: id, name: name)
+        // A playlist, or a file whose size the server doesn't tell, or one whose server doesn't support
+        // byte ranges, plays from its address directly with the token in it: AVPlayer can't send headers,
+        // and CloudStreams needs 206 responses to serve ranges.
+        let ext = (name as NSString).pathExtension.lowercased()
+        if ext == "m3u8" || source.length <= 0 {
+            guard let token = signIns[server.id]?.token, var parts = URLComponents(url: source.url, resolvingAgainstBaseURL: false) else { return source.url }
+            parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "api_key", value: token)]
+            return parts.url ?? source.url
+        }
+        // Probe range support: some Emby servers answer the stream endpoint with HTTP 200 (full content)
+        // instead of 206 (partial), which causes -17761 kFigPlayerModerator_UnhandledSourceType. When
+        // the probe gets a 200, fall back to direct URL playback.
+        let ranged = await SubtitleFileHash.range(source.url, headers: source.headers, from: 0, count: 1, session: session) != nil
+        if !ranged {
+            guard let token = signIns[server.id]?.token, var parts = URLComponents(url: source.url, resolvingAgainstBaseURL: false) else { return source.url }
+            parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "api_key", value: token)]
+            return parts.url ?? source.url
+        }
+        return CloudStreams.register(source) { [self] in try? await self.source(server, id: id, name: name) }
+    }
+
+    /// The file as the server stores it, read by ranges with the sign-in's token.
+    func source(_ server: AListServer, id: String, name: String) async throws -> CloudStreams.Source {
+        // One version of the item (#3930): its own media source, else the first.
+        let (id, version) = Self.split(id)
+        let item = try await call(server) { "/Users/\($0)/Items/\(id)" } as? [String: Any] ?? [:]
+        let sources = item["MediaSources"] as? [[String: Any]] ?? []
+        let media = version.flatMap { version in sources.first { $0["Id"] as? String == version } } ?? sources.first
+        let audio = item["MediaType"] as? String == "Audio" || CloudFile.kind(of: name) == .audio
+        guard var address = URLComponents(string: server.address + (audio ? "/Audio/" : "/Videos/") + id + "/stream") else { throw TVError.invalidURL }
+        address.queryItems = [URLQueryItem(name: "static", value: "true")]
+        if let source = media?["Id"] as? String { address.queryItems?.append(URLQueryItem(name: "MediaSourceId", value: source)) }
+        guard let url = address.url, let signIn = signIns[server.id] else { throw TVError.invalidURL }
+        let headers = Self.headers(server, token: signIn.token)
+        var length = (media?["Size"] as? NSNumber)?.intValue ?? 0
+        // A `.strm`'s size is the .strm's own: the server relays the address it names, which says its size.
+        if !Self.stored(media) {
+            length = await SubtitleFileHash.range(url, headers: headers, from: 0, count: 1, session: session).map { Int($0.1) } ?? 0
+        }
+        return CloudStreams.Source(url: url, headers: headers, length: length, name: name)
+    }
+
+    /// The headers a poster of this server loads with (`MediaServerArtwork`): the sign-in's, signing in first if the app
+    /// hasn't yet. None when it can't sign in; the poster then doesn't show.
+    public func artworkHeaders(_ server: AListServer) async -> [String: String] {
+        guard let signIn = try? await signedIn(server) else { return [:] }
+        return Self.headers(server, token: signIn.token)
+    }
+
+    /// Whether a media source is a file the server keeps, rather than an address it relays (a `.strm`'s).
+    static func stored(_ source: [String: Any]?) -> Bool { (source?["Protocol"] as? String ?? "File") == "File" }
+
+    /// GETs an endpoint of the signed-in user (`path` is given the user's id), signing in first, and
+    /// again, once, when the server no longer takes the token.
+    private func call(_ server: AListServer, query: [String: String] = [:], retry: Bool = true,
+                      _ path: (String) -> String) async throws -> Any {
+        let signIn = try await signedIn(server)
+        guard var parts = URLComponents(string: server.address + path(signIn.user)) else { throw TVError.invalidURL }
+        if !query.isEmpty { parts.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) } }
+        guard let url = parts.url else { throw TVError.invalidURL }
+        var request = URLRequest(url: url)
+        Self.headers(server, token: signIn.token).forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401, retry {
+            signIns[server.id] = nil
+            return try await call(server, query: query, retry: false, path)
+        }
+        guard (200..<300).contains(status), let answer = try? JSONSerialization.jsonObject(with: data) else {
+            Diagnostics.shared.record(.warning, "files", "emby GET status=\(status)")
+            throw TVError.http(status)
+        }
+        return answer
+    }
+
+    /// The server's sign-in: the one this run has, else one that requests made meanwhile share. An account the
+    /// server just turned away isn't tried again until `refusalPause` passes or the account is changed.
+    private func signedIn(_ server: AListServer) async throws -> SignIn {
+        if let saved = signIns[server.id] { return saved }
+        if let refusal = refused[server.id], refusal.account == Self.account(server), refusal.until > Date() {
+            throw TVError.unsupported(L10n.text("%@ didn't accept the user name and password.", server.name))
+        }
+        if let pending = signingIn[server.id] { return try await pending.value }
+        let task = Task { try await self.signIn(server) }
+        signingIn[server.id] = task
+        defer { signingIn[server.id] = nil }
+        let signIn = try await task.value
+        signIns[server.id] = signIn
+        return signIn
+    }
+
+    static func account(_ server: AListServer) -> String { [server.address, server.username, server.password].joined(separator: "\n") }
+
+    private func signIn(_ server: AListServer) async throws -> SignIn {
+        guard !server.username.isEmpty else { throw CloudFilesError.signInRequired(server.name) }
+        guard let url = URL(string: server.address + "/Users/AuthenticateByName") else { throw TVError.invalidURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        Self.headers(server, token: nil).forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["Username": server.username, "Pw": server.password])
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard (200..<300).contains(status), let token = answer?["AccessToken"] as? String, !token.isEmpty,
+              let user = (answer?["User"] as? [String: Any])?["Id"] as? String else {
+            Diagnostics.shared.record(.warning, "files", "emby sign-in status=\(status)")
+            if status == 401 || status == 403 || (200..<300).contains(status) {
+                refused[server.id] = (Self.account(server), Date().addingTimeInterval(Self.refusalPause))
+                throw TVError.unsupported(L10n.text("%@ didn't accept the user name and password.", server.name))
+            }
+            throw TVError.http(status)
+        }
+        refused[server.id] = nil
+        return SignIn(token: token, user: user)
+    }
+
+    /// Who is asking, as both servers want it: Emby reads `X-Emby-Authorization`, Jellyfin
+    /// `Authorization`. The device id is the app's on this device (`deviceID`), so a server keeps one device
+    /// for it however often it signs in.
+    static func headers(_ server: AListServer, token: String?) -> [String: String] {
+        #if os(tvOS)
+        let device = "Apple TV"
+        #elseif os(iOS)
+        let device = "iPhone"
+        #else
+        let device = "Mac"
+        #endif
+        let version = ErrorReports.bundleValue("CFBundleShortVersionString")
+        var fields = [#"Client="NXJiexi""#, #"Device="\#(device)""#, #"DeviceId="\#(deviceID)""#,
+                      #"Version="\#(version)""#]
+        if let token { fields.append(#"Token="\#(token)""#) }
+        let authorization = "MediaBrowser " + fields.joined(separator: ", ")
+        var headers = ["X-Emby-Authorization": authorization, "Authorization": authorization, "User-Agent": HTTPClient.userAgent]
+        if let token { headers["X-Emby-Token"] = token }
+        return headers
+    }
+
+    /// One device id for the app on this device, kept across launches. It was each server's entry in Cloud Files,
+    /// so removing a server and adding it back, and each try on the add form, was a new device to the server;
+    /// one that allows an account a few devices or sessions then turned the account away (#1253).
+    static let deviceID: String = {
+        let key = "embyDeviceID"
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty { return saved }
+        let id = "yingxia-" + UUID().uuidString.lowercased()
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }()
+}

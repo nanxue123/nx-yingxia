@@ -1,0 +1,306 @@
+import Foundation
+
+/// A cat source's packaged plugin can run past 20 MB (#5769, #5748, #5791). Keep reads, the
+/// response's declared length and the streamed bytes on the same, larger ceiling.
+private let pluginSizeLimit = 50_000_000
+
+/// Coalesces downloads and reuses verified disk artifacts across app launches.
+/// SHA-256 is computed locally; expiration triggers HTTP revalidation.
+actor PluginDownloads {
+    static let shared = PluginDownloads(directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("com.tvbox.yingxia/PluginDownloads", isDirectory: true))
+    typealias Update = @Sendable (PluginPreparation.Stage, Int64, Int64?) -> Void
+    private struct Cached {
+        let data: Data
+        let expires: Date
+        var used: Date
+        let md5: String
+    }
+    private struct Metadata: Codable {
+        let sha256: String
+        let etag: String?
+        let modified: String?
+        var expires: Date
+        /// The declared MD5 this copy came down under without matching (#3455): it isn't downloaded again for it.
+        var mismatch: String? = nil
+    }
+    private struct Flight {
+        let task: Task<Data, Error>
+        var observers: [UUID: Update]
+        var latest: (PluginPreparation.Stage, Int64, Int64?) = (.checking, 0, nil)
+    }
+    private var cached: [URL: Cached] = [:]
+    /// The declared MD5 each plugin's fresh download didn't match this launch (see `DeclaredChecksums`).
+    private var mismatches: [URL: String] = [:]
+    private var pending: [String: Flight] = [:]
+    private let lifetime: TimeInterval
+    private let directory: URL?
+    init(lifetime: TimeInterval = 300, directory: URL? = nil) { self.lifetime = lifetime; self.directory = directory }
+
+    /// A script never starts with a tag, so one that does is the host's home or 404 page: some hosts answer every
+    /// missing path with it. The script runtime would only say "SyntaxError: invalid syntax (<digest>.py, line 1)".
+    static func refuseWebPageScript(_ data: Data) throws {
+        if isWebPage(data) {
+            throw TVError.unsupported(L10n.text("The plugin download returned a web page instead of a plugin. Its host may be offline."))
+        }
+    }
+
+    static func isWebPage(_ data: Data) -> Bool {
+        let start = String(decoding: data.prefix(64), as: UTF8.self)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))).lowercased()
+        return start.hasPrefix("<!doctype") || start.hasPrefix("<html")
+    }
+
+    func data(at url: URL, http: HTTPClient, progress: Update? = nil) async throws -> Data {
+        if let data = try ImportedFiles.data(at: url) { return data }
+        // `yingxia serve` (DeveloperServer): the developer's files change at any moment, so they are never reused.
+        if DeveloperServer.shared.reports(url) { return try await download(url, http: http, key: nil, stored: nil, declared: nil) }
+        progress?(.checking, 0, nil)
+        let declared = DeclaredChecksums.shared.md5(for: url)
+        if var hit = cached[url], hit.expires > Date(), current(hit.md5, of: url, declared: declared) {
+            hit.used = Date(); cached[url] = hit
+            progress?(.reusing, 0, nil)
+            return hit.data
+        }
+        let key = url.absoluteString
+        let observer = UUID()
+        if var flight = pending[key] {
+            if let progress {
+                flight.observers[observer] = progress; pending[key] = flight
+                progress(flight.latest.0, flight.latest.1, flight.latest.2)
+            }
+            defer { pending[key]?.observers[observer] = nil }
+            return try await flight.task.value
+        }
+        let download = Task { try await self.fetch(url, http: http, key: key, declared: declared) }
+        pending[key] = Flight(task: download, observers: progress.map { [observer: $0] } ?? [:])
+        do {
+            let data = try await download.value
+            pending[key] = nil
+            cached[url] = Cached(data: data, expires: Date().addingTimeInterval(lifetime), used: Date(), md5: PluginChecksum.md5(data))
+            // The plugin just fetched always stays, even alone over the budget: one up to `pluginSizeLimit` would
+            // otherwise be read from disk and hashed again on every request it serves.
+            while cached.count > 4 || (cached.count > 1 && cached.values.reduce(0, { $0 + $1.data.count }) > 40_000_000) {
+                guard let oldest = cached.filter({ $0.key != url }).min(by: { $0.value.used < $1.value.used })?.key else { break }
+                cached[oldest] = nil
+            }
+            return data
+        } catch { pending[key] = nil; throw error }
+    }
+    /// The viewer just added the script at `url` again, and this is what came down for it: it is the plugin from now on.
+    /// Without this, the next request ran the older stored copy first and only refreshed it for the time after (#1431).
+    func store(_ data: Data, for url: URL) {
+        guard ImportedFiles.file(for: url) == nil else { return }
+        let meta = Metadata(sha256: PluginChecksum.sha256(data), etag: nil, modified: nil, expires: Date().addingTimeInterval(lifetime))
+        save(data, metadata: meta, url: url)
+        cached[url] = Cached(data: data, expires: meta.expires, used: Date(), md5: PluginChecksum.md5(data))
+    }
+    private func report(_ key: String, _ stage: PluginPreparation.Stage, _ received: Int64 = 0, _ expected: Int64? = nil) {
+        guard var flight = pending[key] else { return }
+        flight.latest = (stage, received, expected); pending[key] = flight
+        for update in flight.observers.values { update(stage, received, expected) }
+    }
+    private func metadataURL(_ url: URL) -> URL? {
+        directory?.appendingPathComponent(PluginChecksum.sha256(Data(url.absoluteString.utf8)) + ".json")
+    }
+    private func artifactURL(_ digest: String) -> URL? { directory?.appendingPathComponent(digest + ".bin") }
+    private func read(_ url: URL) -> (Metadata, Data)? {
+        guard let file = metadataURL(url), let encoded = try? Data(contentsOf: file),
+              let metadata = try? JSONDecoder().decode(Metadata.self, from: encoded),
+              metadata.sha256.count == 64, metadata.sha256.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let artifact = artifactURL(metadata.sha256),
+              let size = try? artifact.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= pluginSizeLimit,
+              let data = try? Data(contentsOf: artifact),
+              PluginChecksum.sha256(data) == metadata.sha256 else { return nil }
+        return (metadata, data)
+    }
+    private func save(_ data: Data, metadata: Metadata, url: URL) {
+        guard let directory, let file = metadataURL(url), let artifact = artifactURL(metadata.sha256) else { return }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            // Replace even an existing file: read() may have rejected a corrupt copy.
+            try data.write(to: artifact, options: .atomic)
+            try JSONEncoder().encode(metadata).write(to: file, options: .atomic)
+            trimDisk(protecting: file)
+        } catch {
+            Diagnostics.shared.record(.warning, "jar.cache", "Could not persist plugin cache: \(error.localizedDescription)")
+        }
+    }
+    private func trimDisk(protecting: URL) {
+        guard let directory, let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]) else { return }
+        var manifests = files.filter { $0.pathExtension == "json" }.sorted {
+            ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+        }
+        manifests.removeAll { $0 == protecting }; manifests.insert(protecting, at: 0)
+        var kept = Set<String>(); var total = 0; var count = 0
+        for file in manifests {
+            guard let bytes = try? Data(contentsOf: file), let meta = try? JSONDecoder().decode(Metadata.self, from: bytes),
+                  let artifact = artifactURL(meta.sha256), let size = try? artifact.resourceValues(forKeys: [.fileSizeKey]).fileSize else { try? FileManager.default.removeItem(at: file); continue }
+            let added = kept.contains(meta.sha256) ? 0 : size
+            if count >= 16 || total + added > 80_000_000 { try? FileManager.default.removeItem(at: file); continue }
+            kept.insert(meta.sha256); total += added; count += 1
+        }
+        for file in files where file.pathExtension == "bin" && !kept.contains(file.deletingPathExtension().lastPathComponent) { try? FileManager.default.removeItem(at: file) }
+    }
+    private var revalidating: Set<URL> = []
+
+    /// The space the stored packages take (`PluginCache`).
+    func diskBytes() -> Int64 {
+        guard let directory else { return 0 }
+        return PluginCache.allocatedBytes(in: directory)
+    }
+
+    /// Deletes the stored packages (`PluginCache`). No plugin runs from these files: the hosts copy what they are given.
+    /// Those in memory stay for their few minutes; each comes down again once they lapse. On the actor, so no save is
+    /// half written when the files go.
+    func clearDisk() {
+        guard let directory, let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for file in files { try? FileManager.default.removeItem(at: file) }
+    }
+    /// Whether a copy whose MD5 is `md5` is the plugin at `url`: no MD5 is declared for it, the copy matches, or a fresh
+    /// download didn't match the declared one either (`DeclaredChecksums`).
+    private func current(_ md5: String, of url: URL, declared: String?, mismatch: String? = nil) -> Bool {
+        guard let declared else { return true }
+        return md5 == declared || mismatches[url] == declared || mismatch == declared
+    }
+    private func fetch(_ url: URL, http: HTTPClient, key: String, declared: String?) async throws -> Data {
+        let stored = read(url)
+        if let (meta, data) = stored, !current(PluginChecksum.md5(data), of: url, declared: declared, mismatch: meta.mismatch) {
+            // The subscription names another version than the stored copy (#3455): download it before running one.
+            Diagnostics.shared.record(.info, "jar.cache", "stored plugin from \(url.host ?? "local") doesn't match its declared MD5; downloading it again")
+            do { return try await download(url, http: http, key: key, stored: nil, declared: declared) }
+            catch {
+                if error is CancellationError || Task.isCancelled { throw error }
+                Diagnostics.shared.record(.warning, "jar.cache", "declared plugin download failed (\(error.localizedDescription)); using the stored copy")
+                report(key, .reusing); return data
+            }
+        }
+        if let (meta, data) = stored {
+            // A verified copy is on disk. Revalidating first made every source wait on the plugin
+            // server after five minutes, and a slow host (e.g. raw.githubusercontent.com on some
+            // networks) left it on "Downloading plugin…". Use the copy; refresh it for next time.
+            if meta.expires <= Date(), !revalidating.contains(url) {
+                revalidating.insert(url)
+                Task.detached(priority: .utility) { [self] in
+                    let fresh = try? await self.download(url, http: http, key: nil, stored: stored, declared: declared)
+                    await self.revalidated(url, fresh: fresh)
+                }
+            }
+            report(key, .reusing); return data
+        }
+        return try await download(url, http: http, key: key, stored: nil, declared: declared)
+    }
+    /// The background refresh of `url` finished. The expired copy served meanwhile sits in memory for a whole lifetime:
+    /// a plugin that changed replaces it now, or the refreshed copy stayed hidden for minutes after a subscription
+    /// refresh (#5072). An unchanged or failed refresh keeps it, so a host that can't be reached is still asked only
+    /// once a lifetime, not on every request.
+    private func revalidated(_ url: URL, fresh: Data?) {
+        revalidating.remove(url)
+        if let fresh, let hit = cached[url], hit.data != fresh { cached[url] = nil }
+    }
+    /// Fetches the plugin, or confirms the stored copy with a conditional request. A nil key reports no progress.
+    private func download(_ url: URL, http: HTTPClient, key: String?, stored: (Metadata, Data)?, declared: String?) async throws -> Data {
+        func report(_ key: String?, _ stage: PluginPreparation.Stage, _ received: Int64 = 0, _ expected: Int64? = nil) {
+            if let key { self.report(key, stage, received, expected) }
+        }
+        let etag = stored?.0.etag, modified = stored?.0.modified
+        report(key, .downloading)
+        let (data, response) = try await http.mirrors.fetch(url, timeout: 25) { [http] address, timeout in
+            var request = URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+            request.setValue(HTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
+            if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+            if let modified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
+            let transfer = PluginTransfer(configuration: http.session.configuration) { received, total in
+                if let key { Task { await self.report(key, .downloading, received, total) } }
+            }
+            let (data, response) = try await transfer.load(request)
+            // Fail here, not after, so a mirror's error page moves on to the next mirror.
+            guard (200..<300).contains(response.statusCode) || response.statusCode == 304 else { throw TVError.http(response.statusCode) }
+            return (data, response)
+        }
+        if response.statusCode == 304, let (old, data) = stored {
+            var meta = old; meta.expires = Date().addingTimeInterval(lifetime)
+            save(data, metadata: meta, url: url); report(key, .reusing); return data
+        }
+        guard (200..<300).contains(response.statusCode) else { throw TVError.http(response.statusCode) }
+        report(key, .downloading, Int64(data.count), response.expectedContentLength > 0 ? response.expectedContentLength : nil)
+        report(key, .verifying)
+        var meta = Metadata(sha256: PluginChecksum.sha256(data), etag: response.value(forHTTPHeaderField: "ETag"), modified: response.value(forHTTPHeaderField: "Last-Modified"), expires: Date().addingTimeInterval(lifetime))
+        if let declared, case let actual = PluginChecksum.md5(data), actual != declared {
+            // Run it as TVBox does: subscriptions often update a plugin but not the MD5 they declare for it.
+            Diagnostics.shared.record(.warning, "jar.cache", "plugin from \(url.host ?? "local") doesn't match the MD5 its subscription declares (declared \(declared), got \(actual)); running it")
+            mismatches[url] = declared; meta.mismatch = declared
+        }
+        save(data, metadata: meta, url: url)
+        return data
+    }
+}
+
+/// A session delegate receives real data events. The async download convenience
+/// API does not forward byte progress through its per-task delegate on all SDKs.
+private final class PluginTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let configuration: URLSessionConfiguration
+    private let update: @Sendable (Int64, Int64?) -> Void
+    private let lock = NSLock()
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+    private var response: HTTPURLResponse?
+    private var bytes = Data()
+    private var failure: Error?
+    private var cancelled = false
+    private var last = Date.distantPast
+    init(configuration: URLSessionConfiguration, update: @escaping @Sendable (Int64, Int64?) -> Void) {
+        self.configuration = configuration; self.update = update
+    }
+    func load(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                guard !cancelled else { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
+                self.continuation = continuation
+                let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+                self.session = session
+                let task = session.dataTask(with: request); self.task = task
+                task.resume()
+                lock.unlock()
+            }
+        } onCancel: {
+            self.lock.lock(); self.cancelled = true; let task = self.task; self.lock.unlock()
+            task?.cancel()
+        }
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        lock.lock()
+        self.response = response as? HTTPURLResponse
+        let tooLarge = response.expectedContentLength > Int64(pluginSizeLimit)
+        if tooLarge { failure = TVError.unsupported(L10n.text("The file is larger than %lld MB.", pluginSizeLimit / 1_000_000)) }
+        lock.unlock()
+        completionHandler(tooLarge ? .cancel : .allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if bytes.count + data.count > pluginSizeLimit {
+            failure = TVError.unsupported(L10n.text("The file is larger than %lld MB.", pluginSizeLimit / 1_000_000))
+            lock.unlock(); dataTask.cancel(); return
+        }
+        bytes.append(data)
+        let received = Int64(bytes.count)
+        let total = response?.expectedContentLength ?? -1
+        let publish = Date().timeIntervalSince(last) >= 0.1 || received == total
+        if publish { last = Date() }
+        lock.unlock()
+        if publish { update(received, total > 0 ? total : nil) }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let continuation = self.continuation; self.continuation = nil
+        let result: Result<(Data, HTTPURLResponse), Error>
+        if let error = failure ?? error { result = .failure(error) }
+        else if let response { result = .success((bytes, response)) }
+        else { result = .failure(TVError.invalidConfiguration) }
+        self.task = nil; self.session = nil
+        lock.unlock()
+        session.finishTasksAndInvalidate()
+        continuation?.resume(with: result)
+    }
+}

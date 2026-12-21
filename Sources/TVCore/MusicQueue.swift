@@ -1,0 +1,367 @@
+import Foundation
+import Observation
+
+/// The songs to play, in order, and where playback is in them: one song from search, or an album
+/// or playlist from the chosen track on.
+public struct MusicQueue: Codable, Equatable, Sendable {
+    public private(set) var tracks: [MusicTrack]
+    public private(set) var index: Int
+    /// What the queue was started from, such as an album's title; nil for a single song.
+    public var source: String?
+    /// The album or playlist it plays, which the history records instead of each song.
+    public var collection: MusicCollection?
+
+    public init(tracks: [MusicTrack], start: Int = 0, source: String? = nil, collection: MusicCollection? = nil) {
+        self.tracks = tracks
+        index = tracks.isEmpty ? 0 : min(max(0, start), tracks.count - 1)
+        self.source = source ?? collection?.title
+        self.collection = collection
+    }
+
+    /// The same tracks in random order, starting with `first` when given.
+    public static func shuffled(_ tracks: [MusicTrack], first: MusicTrack? = nil, source: String? = nil, collection: MusicCollection? = nil) -> MusicQueue {
+        var order = tracks.shuffled()
+        if let first, let at = order.firstIndex(of: first) { order.swapAt(0, at) }
+        return MusicQueue(tracks: order, start: 0, source: source, collection: collection)
+    }
+
+    public var current: MusicTrack? { tracks.indices.contains(index) ? tracks[index] : nil }
+    public var hasNext: Bool { index + 1 < tracks.count }
+    public var hasPrevious: Bool { index > 0 }
+
+    @discardableResult public mutating func advance() -> MusicTrack? {
+        guard hasNext else { return nil }
+        index += 1
+        return current
+    }
+
+    @discardableResult public mutating func back() -> MusicTrack? {
+        guard hasPrevious else { return nil }
+        index -= 1
+        return current
+    }
+
+    @discardableResult public mutating func jump(to position: Int) -> MusicTrack? {
+        guard tracks.indices.contains(position) else { return nil }
+        index = position
+        return current
+    }
+
+    /// Puts `new` right after the current song.
+    public mutating func insertNext(_ new: [MusicTrack]) {
+        tracks.insert(contentsOf: new, at: tracks.isEmpty ? 0 : index + 1)
+    }
+
+    /// Puts `new` at the end.
+    public mutating func append(_ new: [MusicTrack]) { tracks.append(contentsOf: new) }
+
+    /// Puts a fuller copy of a queued song, found after it was queued (its cover, other catalogs' IDs), in the place
+    /// of every copy of it (#3865). False when nothing changed.
+    @discardableResult public mutating func widen(_ track: MusicTrack) -> Bool {
+        var changed = false
+        for index in tracks.indices where tracks[index].id == track.id && tracks[index] != track {
+            tracks[index] = track
+            changed = true
+        }
+        return changed
+    }
+
+    /// Removes a song that still plays after the current one (#3329). Everything after it moves up a place; the
+    /// current song and the ones before it keep theirs. False for the current song or any before it — those are
+    /// the player's to move through — or a position outside the queue.
+    @discardableResult public mutating func removeUpcoming(at position: Int) -> Bool {
+        guard tracks.indices.contains(position), position > index else { return false }
+        tracks.remove(at: position)
+        return true
+    }
+
+    /// `list` already ends with the songs of `new`, a list of two or more: the album or playlist playing, or one just
+    /// added. Adding it to Up Next again adds nothing, since a second tap on a list's add button queued it twice (#1896).
+    /// One song may still go in again, to hear it once more.
+    public static func ends(_ list: [MusicTrack], with new: [MusicTrack]) -> Bool {
+        new.count > 1 && list.count >= new.count && list.suffix(new.count).map(\.id) == new.map(\.id)
+    }
+
+    /// After a song that would not play, move on, unless several in a row failed: then the
+    /// channels are down, and skipping on would only spend requests.
+    public static let failuresBeforeStopping = 3
+    /// `wraps` when the whole queue repeats: the last song's failure moves on to the first.
+    public func skipsAfterFailure(consecutive failures: Int, wraps: Bool = false) -> Bool {
+        (hasNext || wraps && tracks.count > 1) && failures < Self.failuresBeforeStopping
+    }
+
+    /// The same for one failure. With no channel at all (`noChannels` and nothing was asked) every song fails the same
+    /// way, so the queue stops at once. When LX Music sources were asked and had nothing for this song, the next song may
+    /// well play: move on, and the limit above still stops a set of sources that are all down (#1206).
+    public func skipsAfterFailure(_ error: MusicProviderError, consecutive failures: Int, channelsAsked: Bool, wraps: Bool = false) -> Bool {
+        (error != .noChannels || channelsAsked) && skipsAfterFailure(consecutive: failures, wraps: wraps)
+    }
+
+    /// A song that channels turned down only because their request budgets ran out plays once the budgets free up, a few
+    /// seconds to a few minutes later. Skipping it, as before, spent three songs in a row on the same wait and then
+    /// stopped the queue (#1309). How long to wait before asking again, or nil to treat it as any other failure: the
+    /// wait would be too long, or the song already waited `budgetRetries` times.
+    public static let longestBudgetWait: TimeInterval = 90
+    public static let budgetRetries = 2
+    /// `limit` and `longest`: a download, which no one is listening for, waits longer and more often (`MusicDownloadLibrary`).
+    public static func budgetWait(after error: MusicProviderError, retries: Int, now: Date = Date(),
+                                  limit: Int = budgetRetries, longest: TimeInterval = longestBudgetWait) -> TimeInterval? {
+        guard case .rateLimited(let until) = error, retries < limit else { return nil }
+        // A channel that gave no time is asked again after half a minute.
+        let wait = max(2, (until ?? now.addingTimeInterval(30)).timeIntervalSince(now) + 1)
+        return wait <= longest ? wait : nil
+    }
+
+    /// "Previous" restarts the song once it has played a few seconds, as players do.
+    public static let restartThreshold: Double = 3
+
+    /// Whether "Previous" at `seconds` into the current item starts it again rather than going back one. A song restarts
+    /// after `restartThreshold`; a book's chapter goes back to the chapter before (#3848): a chapter runs many minutes, and
+    /// restarting it from the top lost the listener's place instead of turning back a chapter. On the first song with the
+    /// whole queue repeating there is still one to go back to, the last (#3907).
+    public func restartsOnPrevious(at seconds: Double, repeat mode: MusicRepeatMode = .off) -> Bool {
+        guard previousIndex(repeat: mode) != nil else { return true }
+        if current?.source != nil { return false }
+        return seconds > Self.restartThreshold
+    }
+
+    /// AVPlayer can stop a moment before a stream's end and wait there for data that never comes, as with a FLAC whose
+    /// last frame is cut short: the song then neither ends nor goes on, and the spinner turns for good (#3677, #3678).
+    /// Waiting `endStallWait` seconds within `endStallMargin` seconds of the end counts as the end.
+    public static let endStallWait: Double = 3
+    public static let endStallMargin: Double = 3
+    public static func isAtEnd(position: Double, duration: Double?) -> Bool {
+        guard let duration, duration > endStallMargin, position.isFinite else { return false }
+        return position >= duration - endStallMargin
+    }
+
+    /// After a seek, a FLAC stream opened without exact timing runs its clock up to 3 s ahead of the sound, past the
+    /// song's length, and never posts its end (#2346). Its clock that far past the length means the sound is over.
+    public static let clockLead: Double = 3
+    public static func isPastEnd(position: Double, duration: Double?) -> Bool {
+        guard let duration, duration > 0, position.isFinite else { return false }
+        return position >= duration + clockLead
+    }
+}
+
+/// Whether the queue plays once, again from the top, or the same song again; stored by the player.
+public enum MusicRepeatMode: String, CaseIterable, Sendable {
+    case off, all, one
+    public var next: MusicRepeatMode {
+        switch self {
+        case .off: .all
+        case .all: .one
+        case .one: .off
+        }
+    }
+    public var symbol: String { self == .one ? "repeat.1" : "repeat" }
+    public var label: String {
+        switch self {
+        case .off: L10n.text("Repeat Off")
+        case .all: L10n.text("Repeat All")
+        case .one: L10n.text("Repeat One")
+        }
+    }
+}
+
+/// What the player does when a song plays to its end (#3907).
+public enum MusicSongEnd: Equatable, Sendable {
+    /// The same song again from its start.
+    case replay
+    /// The song at this place in the queue.
+    case play(Int)
+    /// Nothing: the queue is over.
+    case stop
+}
+
+extension MusicQueue {
+    /// Where Next goes: the song after this one, or after the last the first again when the whole queue repeats.
+    /// Repeat One doesn't hold Next back, as in Music: Next moves on, and the song it moves to is the one that repeats.
+    public func nextIndex(repeat mode: MusicRepeatMode) -> Int? {
+        if hasNext { return index + 1 }
+        return mode == .all && tracks.count > 1 ? 0 : nil
+    }
+
+    /// Where Previous goes when it goes back a song: the one before, or from the first the last when the whole queue repeats.
+    public func previousIndex(repeat mode: MusicRepeatMode) -> Int? {
+        if hasPrevious { return index - 1 }
+        return mode == .all && tracks.count > 1 ? tracks.count - 1 : nil
+    }
+
+    /// After the current song ends: Repeat One plays it again, as Repeat All does when it is the only song; otherwise the
+    /// next song plays, the first after the last with Repeat All, and with Repeat Off the queue stops after its last song.
+    public func afterSongEnds(repeat mode: MusicRepeatMode) -> MusicSongEnd {
+        if current == nil { return .stop }
+        if mode == .one || mode == .all && tracks.count == 1 { return .replay }
+        return nextIndex(repeat: mode).map(MusicSongEnd.play) ?? .stop
+    }
+}
+
+/// A song's place in Up Next (#7859): played before the one playing, playing, or still to come.
+public enum MusicQueueRowState: Equatable, Sendable {
+    case heard, current, upcoming
+}
+
+/// One row of Up Next: the song, its place in the queue (what `jump(to:)` takes) and how that place reads.
+public struct MusicQueueRow: Equatable, Identifiable, Sendable {
+    public let position: Int
+    public let track: MusicTrack
+    public let state: MusicQueueRowState
+    public var id: Int { position }
+}
+
+extension MusicQueue {
+    /// How the song at `position` reads in Up Next, or nil outside the queue.
+    public func state(at position: Int) -> MusicQueueRowState? {
+        guard tracks.indices.contains(position) else { return nil }
+        if position < index { return .heard }
+        return position == index ? .current : .upcoming
+    }
+
+    /// The queue in its playing order, each song with its place and state. `includingHeard` false gives only the songs
+    /// still to come, as Up Next listed songs before #7859. Reads the queue as it is: shuffle and repeat are untouched.
+    public func rows(includingHeard: Bool = true) -> [MusicQueueRow] {
+        tracks.indices.compactMap { position in
+            guard let state = state(at: position), includingHeard || state == .upcoming else { return nil }
+            return MusicQueueRow(position: position, track: tracks[position], state: state)
+        }
+    }
+
+    /// How many songs are still to come, Up Next's count.
+    public var upcomingCount: Int { tracks.isEmpty ? 0 : tracks.count - index - 1 }
+
+    /// What the Up Next panel lists (#7859): the whole queue, the songs already played above the one playing, so one
+    /// played before is a tap away instead of a trip back to its playlist. A song played on its own lists nothing, and
+    /// the panel says nothing is up next, as before; `listsLone` keeps a single item listed, as a listening source's
+    /// one chapter always was (#5448).
+    public func upNextRows(listsLone: Bool = false) -> [MusicQueueRow] {
+        tracks.count > 1 || listsLone ? rows() : []
+    }
+}
+
+/// Where listening stopped, to continue from: the queue and the second within its current song.
+/// `shuffled` records whether the queue is in shuffled order, and `unshuffled` the order to put
+/// back when shuffle is switched off. Both are absent in points saved before #1728, so they
+/// decode as not shuffled and the old point still loads.
+public struct MusicResumePoint: Codable, Equatable, Sendable {
+    public var queue: MusicQueue
+    public var position: Double
+    public var savedAt: Date
+    public var shuffled: Bool
+    public var unshuffled: [MusicTrack]?
+    public init(queue: MusicQueue, position: Double, savedAt: Date = Date(), shuffled: Bool = false, unshuffled: [MusicTrack]? = nil) {
+        self.queue = queue; self.position = position; self.savedAt = savedAt
+        self.shuffled = shuffled; self.unshuffled = unshuffled
+    }
+
+    private enum CodingKeys: String, CodingKey { case queue, position, savedAt, shuffled, unshuffled }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        queue = try container.decode(MusicQueue.self, forKey: .queue)
+        position = try container.decode(Double.self, forKey: .position)
+        savedAt = try container.decode(Date.self, forKey: .savedAt)
+        shuffled = try container.decodeIfPresent(Bool.self, forKey: .shuffled) ?? false
+        unshuffled = try container.decodeIfPresent([MusicTrack].self, forKey: .unshuffled)
+    }
+}
+
+/// A song played on its own, or an album or playlist played from its page.
+public struct MusicHistoryEntry: Codable, Equatable, Identifiable, Sendable {
+    public var track: MusicTrack?
+    public var collection: MusicCollection?
+    public var playedAt: Date
+    public var id: String { collection?.id ?? track?.id ?? "" }
+}
+
+/// Songs played recently, newest first, and where to continue: kept in one file.
+@MainActor @Observable public final class MusicLibrary {
+    public static let shared = MusicLibrary(file: MusicLibrary.directory.appending(path: "music-library.json"))
+    /// tvOS only keeps app files in Caches, as for subscriptions.
+    static var directory: URL {
+        #if os(tvOS)
+        URL.cachesDirectory
+        #else
+        URL.applicationSupportDirectory
+        #endif
+    }
+    public static let historyLimit = 200
+
+    public private(set) var history: [MusicHistoryEntry] = []
+    public private(set) var resumePoint: MusicResumePoint?
+    private let file: URL?
+    private var saveTask: Task<Void, Never>?
+    /// While it is on, nothing joins Recently Played and Continue Playing keeps its place (#3021).
+    @ObservationIgnored public var incognito = Incognito.shared
+
+    private struct Saved: Codable {
+        var history: [MusicHistoryEntry]
+        var resumePoint: MusicResumePoint?
+    }
+
+    public init(file: URL?) {
+        self.file = file
+        if let file, let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) {
+            history = saved.history; resumePoint = saved.resumePoint
+        }
+    }
+
+    /// A song started playing on its own: it moves to the top, once.
+    public func recordPlay(_ track: MusicTrack, at date: Date = Date()) {
+        record(MusicHistoryEntry(track: track, playedAt: date))
+    }
+
+    /// A song of an album or playlist started playing: the album or playlist moves to the top.
+    public func recordPlay(_ collection: MusicCollection, at date: Date = Date()) {
+        record(MusicHistoryEntry(collection: collection, playedAt: date))
+    }
+
+    private func record(_ entry: MusicHistoryEntry) {
+        guard incognito.remembers else { return }
+        history.removeAll { $0.id == entry.id }
+        history.insert(entry, at: 0)
+        if history.count > Self.historyLimit { history.removeLast(history.count - Self.historyLimit) }
+        scheduleSave()
+    }
+
+    public func remove(_ entry: MusicHistoryEntry) {
+        history.removeAll { $0.id == entry.id }
+        scheduleSave()
+    }
+
+    /// Clears what the Music page lists as recent: the played entries and the Continue Playing card above them (#718).
+    public func clearHistory() {
+        history = []
+        resumePoint = nil
+        scheduleSave()
+    }
+
+    public func saveResumePoint(_ point: MusicResumePoint?) {
+        guard incognito.remembers, point != resumePoint else { return }
+        resumePoint = point
+        scheduleSave()
+    }
+
+    /// Writes after a short pause, so frequent position updates save once.
+    private func scheduleSave() {
+        guard let file, saveTask == nil else { return }
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self else { return }
+            self.saveTask = nil
+            self.saveNow(to: file)
+        }
+    }
+
+    /// For leaving the app, when a delayed write might not happen.
+    public func flush() {
+        saveTask?.cancel(); saveTask = nil
+        if let file { saveNow(to: file) }
+    }
+
+    private func saveNow(to file: URL) {
+        guard let data = try? JSONEncoder().encode(Saved(history: history, resumePoint: resumePoint)) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+    }
+}

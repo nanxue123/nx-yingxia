@@ -1,0 +1,13 @@
+{
+  "sites": [
+    {
+      "key": "{{key}}",
+      "name": {{nameJSON}},
+      "type": 3,
+      "api": "./{{file}}.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    }
+  ]
+}

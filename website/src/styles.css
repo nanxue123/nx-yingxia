@@ -1,0 +1,417 @@
+:root {
+  --bg: #ffffff;
+  --ink: #1d1d1f;
+  --muted: #6e6e73;
+  --line: rgba(0, 0, 0, 0.08);
+  --card: #f5f5f7;
+  --tile: #ffffff;
+  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+}
+:lang(ja) { --cjk: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", Meiryo; --cjk-serif: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP"; }
+:lang(ko) { --cjk: "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic"; --cjk-serif: "AppleMyungjo", "Noto Serif KR", "Batang"; }
+:lang(zh-Hant) { --cjk: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei"; --cjk-serif: "Songti TC", "Noto Serif TC", "PMingLiU"; }
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 80px; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font-family: var(--sans), var(--cjk, sans-serif), sans-serif;
+  font-size: 16px; line-height: 1.55; -webkit-font-smoothing: antialiased;
+}
+:lang(ko) body { word-break: keep-all; }
+img { display: block; max-width: 100%; }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3, h4, p { margin: 0; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Nav */
+.nav {
+  position: sticky; top: 0; z-index: 10;
+  background: rgba(255, 255, 255, 0.8);
+  backdrop-filter: saturate(180%) blur(16px); -webkit-backdrop-filter: saturate(180%) blur(16px);
+}
+.nav-inner { width: min(1200px, 100% - 32px); margin: 0 auto; height: 64px; display: flex; align-items: center; gap: 32px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; letter-spacing: -0.01em; }
+.brand img { border-radius: 7px; }
+.nav-links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+.nav-links a:hover { color: var(--ink); }
+.nav-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.gh-link { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+.gh-link:hover { color: var(--ink); }
+.gh-link svg { flex: none; }
+.nav-actions .gh-link { width: 32px; height: 32px; justify-content: center; }
+.footer-top .gh-link { font-size: 13px; }
+
+/* Controls */
+.pill {
+  display: inline-flex; align-items: center; gap: 9px;
+  font-size: 16px; font-weight: 500; padding: 14px 24px; border-radius: 999px;
+  transition: transform 0.2s ease, background-color 0.2s ease;
+}
+.pill .sf { font-size: 18px; }
+.pill-dark { background: var(--ink); color: #fff; }
+.pill-dark:hover { background: #2c2c2c; transform: translateY(-1px); }
+.pill-sm { font-size: 14px; padding: 8px 16px; }
+.pill-sm .sf { font-size: 16px; }
+.pill-soon { cursor: default; user-select: none; }
+.pill-soon:hover { background: var(--ink); transform: none; }
+.pill-soon .dot {
+  width: 7px; height: 7px; border-radius: 50%; background: #5ef0e0;
+  box-shadow: 0 0 0 0 rgba(94, 240, 224, 0.6); animation: soon-pulse 2.4s ease-out infinite;
+}
+@keyframes soon-pulse { 0% { box-shadow: 0 0 0 0 rgba(94, 240, 224, 0.55); } 70%, 100% { box-shadow: 0 0 0 7px rgba(94, 240, 224, 0); } }
+.link { font-size: 16px; font-weight: 500; color: var(--muted); }
+.link:hover { color: var(--ink); }
+
+.select { position: relative; display: inline-flex; }
+.lang-select {
+  appearance: none; -webkit-appearance: none; cursor: pointer;
+  font: inherit; font-size: 14px; color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line); border-radius: 999px; padding: 7px 32px 7px 14px;
+}
+.lang-select:hover { border-color: rgba(18, 18, 18, 0.2); }
+.select .sf { position: absolute; right: 13px; top: 50%; transform: translateY(-50%); font-size: 11px; color: var(--muted); pointer-events: none; }
+
+/* Headlines: a sans line over an italic serif line */
+.headline { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.headline .sans { font-weight: 600; font-size: clamp(44px, 7.2vw, 88px); line-height: 1.02; letter-spacing: -0.045em; }
+.headline .serif { font-family: var(--serif); font-style: italic; font-weight: 400; font-size: clamp(50px, 8vw, 98px); line-height: 1; letter-spacing: -0.02em; }
+.headline.small .sans { font-size: clamp(34px, 4.8vw, 58px); letter-spacing: -0.04em; }
+.headline.small .serif { font-size: clamp(38px, 5.4vw, 66px); }
+:lang(ja) .headline .sans, :lang(ko) .headline .sans, :lang(zh-Hant) .headline .sans { font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; }
+:lang(ja) .headline .serif, :lang(ko) .headline .serif, :lang(zh-Hant) .headline .serif {
+  font-family: var(--cjk-serif), serif; font-style: normal; font-weight: 600; letter-spacing: 0; line-height: 1.25; font-size: clamp(42px, 6.6vw, 80px);
+}
+:lang(ja) .headline.small .serif, :lang(ko) .headline.small .serif, :lang(zh-Hant) .headline.small .serif { font-size: clamp(32px, 4.6vw, 54px); }
+.w { display: inline-block; white-space: pre; }
+
+.lead { text-wrap: pretty; max-width: 36em; margin: 24px auto 0; text-align: center; font-size: clamp(17px, 1.6vw, 20px); color: var(--muted); }
+
+/* Hero */
+.hero { padding: 72px 0 0; display: flex; flex-direction: column; align-items: center; }
+.actions { display: flex; align-items: center; justify-content: center; gap: 28px; margin-top: 36px; flex-wrap: wrap; }
+.meta { margin-top: 20px; font-size: 13px; color: var(--muted); }
+
+/* Feature mockups on Apple's Apple TV bezel. Keep a whole feature card (title, text and image) on one
+   screen below the 64px nav: the image gets the height left after the card's text (--chrome). */
+:root { --sp: 5svh; }
+.stage { padding-top: min(3%, var(--sp)); }
+.stage .device { width: 100%; margin-inline: auto; max-width: max(260px, calc((100svh - 104px - var(--chrome, 0px) - var(--sp)) * 1600 / 994)); }
+.card { --chrome: 260px; }
+.hero-stage { width: min(1200px, 100% - 32px); margin-top: 64px; }
+.hero-film { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+/* The film is ~122px of chrome plus a 16:9 screen, with the 136px remote column beside it:
+   cap its width so the whole film fits below the 64px nav on short screens. */
+.hero-film-host { width: 100%; max-width: max(520px, calc((100svh - 64px - 32px - 122px) * 16 / 9 + 154px)); min-height: 200px; }
+.hero-film-link { font-size: 15px; }
+
+/* Sections */
+.section { width: min(1200px, 100% - 32px); margin: 0 auto; padding: 140px 0 0; }
+.section.narrow { width: min(760px, 100% - 32px); }
+.chips { list-style: none; padding: 0; margin: 32px auto 64px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 860px; }
+.chips li { font-size: 14px; padding: 7px 14px; border-radius: 999px; background: var(--tile); box-shadow: 0 0 0 1px var(--line); color: #3a3a37; }
+
+.card { background: var(--card); border-radius: 36px; padding: 56px 48px 48px; text-align: center; }
+.card + .card { margin-top: 24px; }
+/* The orange label above a feature, like Apple's "New". */
+.card > .eyebrow { margin: 0 auto 8px; color: #bf4800; font-size: 17px; }
+.card h3 { font-size: clamp(26px, 3vw, 38px); font-weight: 600; letter-spacing: -0.03em; line-height: 1.15; }
+:lang(ja) .card h3, :lang(ko) .card h3, :lang(zh-Hant) .card h3 { letter-spacing: 0; }
+.card > p { max-width: 34em; margin: 14px auto 40px; color: var(--muted); font-size: 17px; }
+
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 56px; }
+.tile { background: var(--card); border-radius: 24px; padding: 30px 28px; }
+.tile-icon { display: flex; align-items: center; height: 34px; margin-bottom: 16px; font-size: 26px; color: var(--ink); }
+.tile h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+.tile p { margin-top: 8px; font-size: 15px; color: var(--muted); }
+
+/* FAQ */
+.faq { margin-top: 48px; border-top: 1px solid var(--line); }
+.faq details { border-bottom: 1px solid var(--line); }
+.faq summary {
+  list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 24px;
+  padding: 22px 2px; font-size: 18px; font-weight: 500; letter-spacing: -0.01em;
+}
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after {
+  content: ""; flex: none; width: 9px; height: 9px; margin-right: 6px;
+  border-right: 1.6px solid var(--muted); border-bottom: 1.6px solid var(--muted); transform: rotate(45deg) translateY(-3px); transition: transform 0.25s ease;
+}
+.faq details[open] summary::after { transform: rotate(225deg) translateY(-1px); }
+.faq details p { padding: 0 2px 24px; color: var(--muted); font-size: 16px; max-width: 40em; }
+
+/* CTA */
+.cta { display: flex; flex-direction: column; align-items: center; padding-bottom: 140px; }
+.cta-icon { width: 96px; height: 96px; border-radius: 22px; margin-bottom: 32px; box-shadow: 0 20px 40px -12px rgba(20, 30, 90, 0.4); }
+
+/* Footer */
+.footer { border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+.footer-inner { width: min(1200px, 100% - 32px); margin: 0 auto; padding: 40px 0 56px; }
+.footer-top { display: flex; align-items: center; gap: 32px; flex-wrap: wrap; }
+.footer-top .brand { color: var(--ink); }
+.copyright { font-size: 13px; }
+.footer-top .select { margin-left: auto; }
+.disclaimer { margin-top: 28px; font-size: 12px; max-width: 60em; line-height: 1.6; }
+
+/* Install: an Apple-style tab bar, product showcase, steps and signature stats */
+.tabnav { display: flex; justify-content: center; width: fit-content; max-width: 100%; margin: 56px auto 0; border-bottom: 1px solid var(--line); }
+.tab {
+  position: relative; font: inherit; font-size: 13px; color: var(--muted); background: none; border: 0; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0 24px 14px; white-space: nowrap; transition: color 0.2s ease;
+}
+.tab svg { display: block; margin-bottom: 2px; }
+.tab-icon { height: 44px; display: flex; align-items: center; justify-content: center; }
+.tab:hover, .tab.on { color: var(--ink); }
+.tab.on::after { content: ""; position: absolute; left: 18px; right: 18px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--ink); }
+.tab:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; border-radius: 8px; }
+
+.install-panel { margin-top: 56px; }
+.showcase { display: flex; flex-direction: column; align-items: center; text-align: center; animation: showcase-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes showcase-in { from { opacity: 0; transform: translateY(16px); } }
+.eyebrow { font-size: 15px; font-weight: 600; color: #bf4800; }
+.eyebrow.signed { color: #1d7d3f; }
+.product { margin-top: 4px; font-size: clamp(32px, 4.4vw, 48px); font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; }
+.product-req { margin-top: 8px; font-size: 19px; color: var(--muted); }
+.product-actions { margin-top: 26px; display: flex; align-items: center; justify-content: center; gap: 12px 28px; flex-wrap: wrap; }
+.btn-blue { font-size: 17px; padding: 11px 24px; border-radius: 999px; background: #0071e3; color: #fff; transition: background-color 0.2s ease; }
+.btn-blue:hover { background: #0077ed; }
+.link-blue { font-size: 17px; color: #0066cc; }
+.link-blue:hover { text-decoration: underline; text-underline-offset: 3px; }
+.link-blue .sf { font-size: .8em; margin-left: 1px; }
+
+.how { margin-top: 112px; }
+.how-title { font-size: clamp(28px, 3.4vw, 40px); font-weight: 600; letter-spacing: -0.03em; line-height: 1.15; text-align: center; }
+.steps { list-style: none; padding: 0; margin: 44px 0 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 32px 28px; }
+.steps.n3 { grid-template-columns: repeat(3, 1fr); max-width: 900px; margin-inline: auto; }
+.steps.n4 { grid-template-columns: repeat(4, 1fr); }
+.step { border-top: 1px solid rgba(0, 0, 0, 0.14); padding-top: 22px; }
+.step-n { display: grid; place-items: center; width: 28px; height: 28px; margin-bottom: 16px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 14px; font-weight: 600; }
+.step h4 { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+.step p { margin-top: 8px; font-size: 15px; line-height: 1.5; color: var(--muted); }
+/* Sideloads: steps as a vertical list on the left, the mode's card on the right, kept in view while scrolling. */
+.how-grid { display: block; }
+.how.split .how-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 48px; align-items: start; margin-top: 44px; }
+.how.split .steps { margin: 0; display: block; max-width: none; }
+.how.split .step { display: grid; grid-template-columns: 28px 1fr; column-gap: 18px; padding: 22px 0; }
+.how.split .step:first-child { border-top: 0; padding-top: 4px; }
+.how.split .step-n { grid-row: span 2; margin-bottom: 0; }
+.how.split .step h4 { align-self: center; }
+.how.split .step p { grid-column: 2; margin-top: 6px; }
+.how.split .run { position: sticky; top: 88px; margin: 0; max-width: none; }
+.how.split .agents-label { flex-basis: 100%; }
+:lang(ja) .step h4, :lang(ko) .step h4, :lang(zh-Hant) .step h4, :lang(ja) .product, :lang(ko) .product, :lang(zh-Hant) .product, :lang(ja) .how-title, :lang(ko) .how-title, :lang(zh-Hant) .how-title { letter-spacing: 0; }
+
+.keep { margin-top: 72px; padding: 56px 40px 48px; border-radius: 28px; background: var(--card); text-align: center; }
+.keep-stats { display: flex; justify-content: center; gap: clamp(40px, 10vw, 140px); margin-top: 36px; }
+.stat { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.stat-value { font-size: clamp(48px, 7vw, 80px); font-weight: 600; letter-spacing: -0.04em; line-height: 1; }
+.stat-label { font-size: 15px; color: var(--muted); }
+.keep-body { max-width: 38em; margin: 32px auto 0; font-size: 17px; color: var(--muted); text-wrap: pretty; }
+.keep .link-blue { display: inline-block; margin-top: 18px; }
+/* Yingxia Pro, right under the TestFlight steps on the iPhone & iPad tab: the pitch and ways to pay on the left, the
+   ifdian claim card on the right (stacked on a phone). The hero and the sold-out card link here with .pro-link. */
+.pro { max-width: 1000px; margin: 24px auto 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; align-items: center; gap: 56px; padding: 48px 56px; border-radius: 32px; background: var(--card); scroll-margin-top: 88px; }
+.pro-tag { font-size: 15px; font-weight: 600; color: #b07a12; margin-bottom: 6px; }
+.pro-t { font-size: clamp(26px, 3.2vw, 34px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.15; text-wrap: balance; }
+.pro-points { margin: 18px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 16px; color: var(--muted); }
+.pro-points li { display: flex; align-items: baseline; gap: 8px; }
+.pro-points svg, .pro-points .sf { color: #b07a12; flex: none; }
+.pro-points b { color: var(--ink); font-weight: 600; }
+.pro-b { margin-top: 14px; font-size: 15px; line-height: 1.55; color: var(--muted); text-wrap: pretty; }
+.pro-buy { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 28px; margin-top: 24px; }
+.pro-ifdian { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.pro-buy .link-blue { margin-top: 11px; }
+.pro-pay { font-size: 13px; color: var(--muted); }
+.pro-pitch { grid-column: 1; grid-row: 1; }
+.pro > .pro-claim { grid-column: 2; grid-row: 1 / span 2; }
+.pro-after { grid-column: 1; grid-row: 2; margin-top: -32px; padding-top: 16px; border-top: 1px solid #d2d2d7; font-size: 13px; line-height: 1.55; color: var(--muted); text-wrap: pretty; }
+.pro-link { white-space: nowrap; }
+.tf-claim .tf-claim-pro { margin-top: 14px; font-size: 15px; }
+/* TestFlight updates: one slim strip instead of a big stats card. */
+.tf-updates { max-width: 1000px; margin: 24px auto 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 40px; padding: 28px 56px; border-radius: 28px; background: var(--card); }
+.tf-updates-stats { display: flex; gap: 32px; }
+.tf-updates-stats span { display: flex; flex-direction: column; font-size: 13px; color: var(--muted); max-width: 11em; line-height: 1.35; }
+.tf-updates-stats b { font-size: 32px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; color: var(--ink); white-space: nowrap; }
+.tf-updates-t { font-size: 19px; font-weight: 600; letter-spacing: -0.015em; }
+.tf-updates-b { margin-top: 4px; font-size: 15px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+@media (max-width: 860px) {
+  .pro { grid-template-columns: minmax(0, 1fr); gap: 28px; padding: 36px 20px 24px; border-radius: 28px; text-align: center; }
+  .pro-points { align-items: center; }
+  .pro-buy { justify-content: center; }
+  .pro-pitch, .pro > .pro-claim, .pro-after { grid-column: 1; grid-row: auto; }
+  .pro .pro-claim { width: 100%; }
+  .pro-after { margin-top: 0; }
+  .tf-updates { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 24px 20px; text-align: center; }
+  .tf-updates-stats { justify-content: center; }
+  .tf-updates-stats span { align-items: center; }
+}
+.pro-claim { max-width: 400px; margin: 0 auto; padding: 28px 24px 22px; border-radius: 24px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 16px 40px rgba(0, 0, 0, 0.08); display: flex; flex-direction: column; align-items: center; text-align: center; }
+.pro-claim-t { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; text-wrap: balance; }
+.pro-claim .tf-claim-form { margin-top: 20px; }
+.pro-claim .tf-claim-ok { width: 56px; height: 56px; font-size: 24px; }
+.pro-claim .tf-claim-title { margin-top: 16px; }
+.pro-claim-big { font-size: 15px; overflow-wrap: anywhere; }
+.pro-gifts { width: 100%; margin-top: 20px; padding-top: 16px; border-top: 1px solid #e5e5ea; }
+.pro-gifts ul { margin: 10px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.pro-gifts code { font: 600 16px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.04em; user-select: all; }
+
+/* Install mode switcher: a segmented control under the Download button; TestFlight is recommended. */
+.modes-wrap { margin-top: 30px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.modes-label { font-size: 14px; color: var(--muted); }
+.modes { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 4px; border-radius: 999px; background: var(--card); }
+.mode { border: 0; display: inline-flex; align-items: center; gap: 7px; padding: 9px 18px; border-radius: 999px; font-size: 15px; font-weight: 500; color: var(--muted); transition: background-color 0.2s ease, color 0.2s ease; }
+.mode .sf { font-size: 15px; }
+.mode:hover { color: var(--ink); }
+.mode.on { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.mode:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; }
+.mode-rec { padding: 2px 8px; border-radius: 999px; background: #0071e3; color: #fff; font-size: 12px; font-weight: 600; }
+.how, .run-card { scroll-margin-top: 88px; }
+
+/* Install: the selected mode's card (prompt, Terminal commands or apps). */
+.run { margin-top: 72px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.run.single { grid-template-columns: 1fr; max-width: 760px; margin-inline: auto; }
+.run-card { display: flex; flex-direction: column; min-width: 0; padding: 36px 32px 28px; border-radius: 28px; background: var(--card); }
+.run-icon { display: flex; align-items: center; height: 30px; font-size: 24px; color: var(--ink); }
+.run-card h3 { margin-top: 14px; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
+.run-card > p:not(.code) { margin-top: 8px; font-size: 15px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+.code { flex: 1; margin: 20px 0 0; padding: 18px 20px; border-radius: 16px; background: #fff; color: var(--ink); font: 12.5px/1.75 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; overflow-x: auto; }
+.code .cm { color: #8e8e93; }
+.code.prompt { font-family: inherit; font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agents { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.agents-label { margin-right: 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.agent-chip { padding: 5px 12px; border-radius: 999px; background: #fff; color: var(--ink); font-size: 14px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow 0.2s ease; }
+.agent-chip:hover { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.28); }
+.copy-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 18px; }
+.copy-note { font-size: 14px; color: #1d7d3f; }
+.run-note { margin-top: 12px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.run-note a, .apps a { color: #0066cc; }
+.run-note a:hover, .apps a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.apps { list-style: none; margin: 20px 0 0; padding: 0; border-radius: 16px; background: #fff; }
+.apps li { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; padding: 16px 20px; border-top: 1px solid var(--line); }
+.apps li:first-child { border-top: 0; }
+.apps a { font-size: 17px; font-weight: 600; }
+.apps a .sf { font-size: .7em; margin-left: 2px; }
+.apps span { font-size: 14px; color: var(--muted); }
+.copy-btn { border: 0; display: inline-flex; align-items: center; gap: 7px; padding: 9px 18px; border-radius: 999px; background: var(--ink); color: #fff; font-size: 15px; font-weight: 500; transition: background-color 0.2s ease; }
+.copy-btn:hover { background: #333336; }
+.copy-btn.done { background: #1d7d3f; }
+.copy-btn .sf { font-size: 15px; }
+.copy-btn:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; }
+:lang(ja) .run-card h3, :lang(ko) .run-card h3, :lang(zh-Hant) .run-card h3 { letter-spacing: 0; }
+/* TestFlight: one panel, the invite's QR code (app icon in the middle) beside the steps and links. */
+.tf-panel { max-width: 1000px; margin: 44px auto 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 72px; padding: 56px 64px; border-radius: 32px; background: var(--card); animation: showcase-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.tf-panel.here { grid-template-columns: minmax(0, 1fr); max-width: 640px; }
+.tf-scan { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.tf-qr { position: relative; padding: 24px; border-radius: 28px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 16px 40px rgba(0, 0, 0, 0.08); }
+.tf-code { display: block; width: 232px; height: 232px; }
+.tf-logo { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 12px; box-shadow: 0 0 0 6px #fff; }
+.tf-scan-title { margin-top: 24px; display: inline-flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; }
+.tf-scan-title .sf { font-size: 17px; }
+.tf-url { margin-top: 4px; font-size: 13px; color: var(--muted); }
+.tf-steps { list-style: none; margin: 0; padding: 0; }
+.tf-steps li { display: grid; grid-template-columns: 28px 1fr; column-gap: 18px; padding: 22px 0; border-top: 1px solid rgba(0, 0, 0, 0.1); }
+.tf-steps li:first-child { border-top: 0; padding-top: 0; }
+.tf-steps .step-n { grid-row: span 2; margin: 0; }
+.tf-steps h4 { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; line-height: 28px; }
+.tf-steps p { grid-column: 2; margin-top: 4px; font-size: 15px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+.tf-here { margin-top: 4px; font-size: 15px; line-height: 1.5; color: var(--muted); }
+.tf-actions { margin-top: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; }
+:lang(ja) .tf-steps h4, :lang(ko) .tf-steps h4, :lang(zh-Hant) .tf-steps h4 { letter-spacing: 0; }
+.tf-slots-n { font-size: 88px; font-weight: 700; line-height: 1; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+.tf-slots-of { margin-top: 8px; font-size: 17px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tf-slots-label { margin-top: 12px; font-size: 17px; font-weight: 600; }
+/* iPhone & iPad: the claim card (Get an invitation → address → code → done), on a raised white tile like the QR. */
+.tf-claim { width: 340px; min-height: 380px; padding: 36px 28px 28px; border-radius: 28px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 16px 40px rgba(0, 0, 0, 0.08); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+button.btn-blue { border: 0; font-family: inherit; line-height: inherit; cursor: pointer; }
+button.btn-blue:disabled { background: #d2d2d7; cursor: default; }
+.tf-claim-go { margin-top: 28px; }
+.tf-claim-note { margin-top: 16px; font-size: 14px; line-height: 1.45; color: #b64400; text-wrap: pretty; }
+.tf-claim-timer { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; background: #e8f2fd; color: #0066cc; font-size: 14px; font-weight: 500; }
+.tf-claim-timer b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tf-claim-form { width: 100%; margin-top: 24px; display: flex; flex-direction: column; text-align: left; }
+.tf-claim-form label { margin-bottom: 8px; font-size: 14px; font-weight: 600; }
+.tf-claim-form input { width: 100%; padding: 12px 14px; border: 1px solid #d2d2d7; border-radius: 12px; background: #fff; color: var(--ink); font: inherit; font-size: 17px; outline: none; transition: border-color 0.2s ease, box-shadow 0.2s ease; }
+.tf-claim-form input:focus { border-color: #0071e3; box-shadow: 0 0 0 4px rgba(0, 113, 227, 0.16); }
+.tf-claim-form input.tf-claim-code { text-align: center; font-size: 28px; font-weight: 600; letter-spacing: 0.32em; padding-left: calc(14px + 0.32em); font-variant-numeric: tabular-nums; }
+.tf-claim-sent { margin-bottom: 12px; font-size: 14px; line-height: 1.45; color: var(--muted); text-align: center; }
+.tf-claim-sent b { display: block; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.tf-claim-hint { margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--muted); text-wrap: pretty; }
+.tf-claim-done .tf-claim-hint { font-size: 15px; overflow-wrap: anywhere; }
+.tf-claim-err { margin-top: 10px; font-size: 14px; line-height: 1.45; color: #c9341c; text-wrap: pretty; }
+.tf-claim-form .btn-blue { margin-top: 20px; text-align: center; }
+.tf-claim-link { margin-top: 12px; padding: 4px 6px; border: 0; background: none; color: #0066cc; font: inherit; font-size: 14px; cursor: pointer; align-self: center; }
+.tf-claim-link:hover { text-decoration: underline; }
+.tf-claim-links { display: flex; justify-content: center; flex-wrap: wrap; gap: 0 12px; }
+.tf-claim-ok { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; background: #1d9d4b; color: #fff; font-size: 28px; }
+.tf-claim-ok .sf { fill: currentColor; }
+.tf-claim-title { margin-top: 20px; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.tf-pro { margin-top: 18px; font-size: 14px; line-height: 1.5; color: var(--muted); }
+@media (max-width: 860px) {
+  .tf-panel { grid-template-columns: minmax(0, 1fr); gap: 40px; padding: 40px 20px 32px; border-radius: 28px; }
+  .tf-code { width: 200px; height: 200px; }
+  .tf-claim { width: 100%; max-width: 380px; min-height: 0; margin: 0 auto; padding: 32px 22px 24px; }
+}
+
+/* Motion */
+.headline.animate .w { opacity: 0; filter: blur(10px); transform: translateY(0.12em); animation: word-in 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; animation-delay: calc(var(--i) * 70ms + 80ms); }
+@keyframes word-in { to { opacity: 1; filter: blur(0); transform: none; } }
+.reveal { opacity: 0; transform: translateY(28px); transition: opacity 0.9s ease, transform 0.9s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.reveal.in { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .pill-soon .dot { animation: none; }
+  .showcase { animation: none; }
+  .headline.animate .w, .reveal { opacity: 1; filter: none; transform: none; animation: none; transition: none; }
+}
+
+/* Small screens */
+@media (max-width: 860px) {
+  .nav-links { display: none; }
+  .grid { grid-template-columns: 1fr 1fr; }
+  .steps, .steps.n3, .steps.n4 { grid-template-columns: 1fr 1fr; }
+  .how { margin-top: 88px; }
+  .keep { padding: 44px 20px 40px; }
+  .run { grid-template-columns: 1fr; }
+  .run-card { padding: 32px 20px 24px; }
+  .how.split .how-grid { grid-template-columns: 1fr; gap: 32px; }
+  .how.split .run { position: static; }
+  .card { padding: 40px 20px 20px; border-radius: 28px; }
+  .section { padding-top: 104px; }
+}
+@media (max-width: 560px) {
+  .nav-inner { gap: 12px; }
+  .nav-actions .pill-sm { display: none; }
+  .hero { padding-top: 48px; }
+  .grid { grid-template-columns: 1fr; }
+  .tab { padding: 0 12px 12px; font-size: 12px; }
+  .tab.on::after { left: 8px; right: 8px; }
+  .steps, .steps.n3, .steps.n4 { grid-template-columns: 1fr; gap: 24px; }
+  .product-req { font-size: 17px; }
+  .actions { gap: 18px; }
+  .hero-stage { margin-top: 48px; }
+  .footer-top .select { margin-left: 0; }
+}
+
+/* Short screens: tighter cards so the text and the TV fit together. */
+@media (max-height: 820px) {
+  :root { --sp: 3svh; }
+  .card { --chrome: 180px; padding: 28px 32px 28px; }
+  .card h3 { font-size: clamp(22px, 2.4vw, 30px); }
+  .card > p { margin: 8px auto 20px; font-size: 16px; }
+}
+
+/* SF Symbols (SFSymbol.tsx): sized in em from each symbol's box, centred on the text line. */
+.sf { display: inline-block; flex: none; vertical-align: middle; fill: currentColor; }
+.link .sf { font-size: .78em; margin-left: 2px; }
+
+/* Yingxia CLI (after the FAQ): the install section's split layout, with a command under each step. */
+.cli .how-grid { margin-top: 56px; }
+.cli .step code.cli-cmd { grid-column: 2; justify-self: start; max-width: 100%; margin-top: 12px; padding: 7px 12px; border-radius: 10px; background: var(--card); color: var(--ink); font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cli-inline { font: .92em ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+.cli-run { gap: 24px; }
+.cli-os { align-self: flex-start; margin-top: 18px; background: #fff; }
+.cli-os .mode { padding: 7px 14px; font-size: 14px; }
+.cli-os .mode.on { background: var(--card); box-shadow: none; color: var(--ink); }
+.code.cli-install { flex: none; margin-top: 14px; white-space: pre-wrap; overflow-wrap: normal; overflow-x: auto; }

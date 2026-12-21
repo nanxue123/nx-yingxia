@@ -1,0 +1,268 @@
+#if !os(tvOS)
+import SwiftUI
+import TVCore
+
+/// Catalog-only actions alongside the existing native transport controls. The episodes have their own button
+/// (`PlayerEpisodesButton`, #524).
+struct CatalogPlaybackActions: View {
+    let channel: Channel
+    let session: PlaybackSession
+    /// Skip Intro / Outro here, for the player without a settings menu (the Mac's in-window one).
+    var offersSkip = false
+    @Environment(Store.self) private var store
+    @State private var showsSkip = false
+
+    var body: some View {
+        // Nothing to offer (a drive's file has no next episode to play on, and no chapters): no empty menu.
+        if channel.historyContext != nil,
+           offersSkip || store.catalog(for: channel) != nil || !session.chapters.isEmpty || store.episodeError != nil {
+            Menu {
+                // The players with a settings menu have Skip Intro / Outro there (#1488); a lone switch here, on with no
+                // times set, skipped nothing and looked broken (#1405).
+                CatalogPlaybackItems(channel: channel, session: session) {
+                    if offersSkip {
+                        SkipTimesMenuButton(session: session) { showsSkip = true }
+                        Toggle(L10n.text("Look Up Intro and Outro Times Online"), isOn: Binding(get: { session.looksUpSkipsOnline }, set: { session.looksUpSkipsOnline = $0 }))
+                    }
+                }
+                PlayerFavoriteButton(channel: channel)
+            } label: {
+                #if os(macOS)
+                Image(systemName: "ellipsis").font(.system(size: 14, weight: .medium))
+                    .frame(width: 34, height: 34).contentShape(Circle())
+                #else
+                Image(systemName: "ellipsis.circle").font(.headline).frame(width: 22, height: 22)
+                #endif
+            }
+            #if os(macOS)
+            // A 34 pt button in the window's glass button group; a bordered menu drew a wider capsule, and a
+            // borderless one drew its icon at the leading edge of the circle instead of the centre.
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .fixedSize()
+            .playerBarButton()
+            .help(L10n.text("Playback Options"))
+            #else
+            .chromeButton()
+            #endif
+            .accessibilityLabel(L10n.text("Playback Options"))
+            .accessibilityIdentifier("player.catalogOptions")
+            // Store handed in, as for every sheet over the player (`PlayerSheetPresentation`).
+            .sheet(isPresented: $showsSkip) { EpisodeSkipSettingsView(session: session).playerSheet().environment(store) }
+        }
+    }
+}
+
+/// The catalog's items: Auto-play next episode, the chapters and the episode's error. Their own menu on the Mac;
+/// the top of the iPhone and iPad player's settings menu, which saves a button beside it.
+struct CatalogPlaybackItems<Middle: View>: View {
+    let channel: Channel
+    let session: PlaybackSession
+    /// Rows of the player panel's Episodes page (`PlayerPanel`): the precache choices as pickers with their value,
+    /// and the chapters as a list, rather than submenus.
+    var list = false
+    @ViewBuilder var middle: () -> Middle
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        if channel.historyContext != nil {
+            if store.catalog(for: channel) != nil {
+                Toggle(isOn: Binding(get: { store.autoPlayNext }, set: { store.autoPlayNext = $0 })) {
+                    Label(L10n.text("Auto-play next episode"), menuIcon: "forward.end")
+                }
+                if store.autoPlayNext {
+                    Toggle(isOn: Binding(get: { store.precacheNext }, set: { store.precacheNext = $0 })) {
+                        Label(L10n.text("Precache next episode"), menuIcon: "arrow.down.circle")
+                    }
+                    // Submenus with their titles and the current choice: inline, a menu showed only "50 MB" and
+                    // "50%" rows with nothing saying what they were (12-02).
+                    if store.precacheNext && list {
+                        Picker(selection: Binding(get: { store.precacheMinutes }, set: { store.precacheMinutes = $0 })) {
+                            ForEach(StreamPrecache.minuteChoices, id: \.self) { minutes in Text(L10n.text("%lld min", minutes)).tag(minutes) }
+                        } label: { Label(L10n.text("Precache Size"), menuIcon: "internaldrive") }
+                        .pickerStyle(.menu)
+                        Picker(selection: Binding(get: { store.precacheProgress }, set: { store.precacheProgress = $0 })) {
+                            ForEach(Store.precacheProgressOptions, id: \.self) { percent in
+                                Text(L10n.text("When %@ has played", "\(percent)%")).tag(percent)
+                            }
+                        } label: { Label(L10n.text("Start Precaching"), menuIcon: "clock") }
+                        .pickerStyle(.menu)
+                    } else if store.precacheNext {
+                        Menu {
+                            // In minutes of video (#4166), as the episode playing reads them; its own size isn't known yet.
+                            Picker(L10n.text("Precache Size"), selection: Binding(get: { store.precacheMinutes }, set: { store.precacheMinutes = $0 })) {
+                                ForEach(StreamPrecache.minuteChoices, id: \.self) { minutes in Text(L10n.text("%lld min", minutes)).tag(minutes) }
+                            }
+                            .pickerStyle(.inline)
+                        } label: {
+                            Label { Text(L10n.text("Precache Size")); Text(L10n.text("%lld min", store.precacheMinutes)) } icon: { MenuIcon.image("internaldrive") }
+                        }
+                        Menu {
+                            Picker(L10n.text("Start Precaching"), selection: Binding(get: { store.precacheProgress }, set: { store.precacheProgress = $0 })) {
+                                ForEach(Store.precacheProgressOptions, id: \.self) { percent in
+                                    Text(L10n.text("When %@ has played", "\(percent)%")).tag(percent)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        } label: {
+                            Label {
+                                Text(L10n.text("Start Precaching"))
+                                Text(L10n.text("When %@ has played", "\(store.precacheProgress)%"))
+                            } icon: { MenuIcon.image("clock") }
+                        }
+                    }
+                }
+            }
+            middle()
+            if !session.chapters.isEmpty && list {
+                Section(L10n.text("Chapters")) {
+                    ForEach(Array(session.chapters.enumerated()), id: \.offset) { _, chapter in
+                        Button { session.jump(to: chapter.start) } label: {
+                            HStack {
+                                Text(chapter.title).foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text(EpisodeSkipSettings.formatTime(chapter.start)).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .accessibilityIdentifier("player.chapters")
+            } else if !session.chapters.isEmpty {
+                Menu {
+                    ForEach(Array(session.chapters.enumerated()), id: \.offset) { _, chapter in
+                        Button { session.jump(to: chapter.start) } label: {
+                            Text(EpisodeSkipSettings.formatTime(chapter.start) + "  " + chapter.title)
+                        }
+                    }
+                } label: { Label(L10n.text("Chapters"), menuIcon: "list.bullet") }
+                .accessibilityIdentifier("player.chapters")
+            }
+            if let error = store.episodeError { Text(error) }
+        }
+    }
+}
+
+/// Change Source in the player's settings menu (#3728): a source that plays badly is left for the same title on the
+/// other sources, as its page's Change Source does, without going back to that page first. It opens the player's own
+/// list of the other sources (`PlayerSourcesSheet`), and the one chosen plays in the same player (#3981); the player used
+/// to close for Search's results. Only for a source's video: a drive's file or a link has no title to look for.
+struct PlayerChangeSourceButton: View {
+    let channel: Channel
+    let open: () -> Void
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        if PlayerSourcesSheet.offered(for: channel, in: store) {
+            Button(action: open) { Label(L10n.text("Change Source"), systemImage: "arrow.triangle.swap") }
+                .accessibilityIdentifier("player.changeSource")
+        }
+    }
+}
+
+extension CatalogPlaybackItems where Middle == EmptyView {
+    init(channel: Channel, session: PlaybackSession) {
+        self.init(channel: channel, session: session) { EmptyView() }
+    }
+}
+
+/// The Quality menu's items: the qualities the source offers the episode in (原画, 代理…, #2371), then the stream's own
+/// levels (`QualityPicker`). Picking another of the source's plays it from here (`Store.switchQuality`).
+struct PlayerQualityItems: View {
+    let channel: Channel
+    let session: PlaybackSession
+    /// On the player panel's page (`PlayerPanel`) each picker is a list of its own, with no divider between.
+    var list = false
+    @Environment(Store.self) private var store
+
+    static func offered(_ channel: Channel, _ session: PlaybackSession) -> Bool {
+        channel.qualities.count > 1 || session.qualities.count > 1
+    }
+
+    var body: some View {
+        if channel.qualities.count > 1 {
+            Picker(L10n.text("Quality"), selection: Binding(get: { channel.quality ?? "" },
+                                                            set: { store.switchQuality(to: $0, from: channel, session: session) })) {
+                ForEach(channel.qualities, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .accessibilityIdentifier("player.sourceQuality")
+        }
+        if session.qualities.count > 1 {
+            if channel.qualities.count > 1 && !list { Divider() }
+            QualityPicker(session: session)
+        }
+    }
+}
+
+/// The source's opening or ending credits playing now (#256): one tap skips them, as Bilibili's own player offers.
+struct SourceSkipButton: View {
+    let session: PlaybackSession
+    /// Above the controls at the foot of the picture.
+    var bottom: CGFloat = 96
+    var body: some View {
+        if let skip = session.skipOffer {
+            Button { session.skipSourceSegment() } label: {
+                Label(skip.kind == .intro ? L10n.text("Skip Intro") : L10n.text("Skip Outro"), systemImage: "forward.fill")
+                    .font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 9)
+                    .playerSurface(.regular.interactive(), in: Capsule(), backed: true)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .padding(.trailing, 20).padding(.bottom, bottom)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .transition(.opacity)
+            .accessibilityIdentifier("player.skipSource")
+        }
+    }
+}
+
+/// The viewer's own intro and outro times at work (#1003): the intro just skipped, with Undo, and a countdown before
+/// the outro is skipped, with Cancel, so a wrong time can be put right on the spot.
+struct SkipNoticeView: View {
+    let session: PlaybackSession
+    var bottom: CGFloat = 96
+    var body: some View {
+        if let notice = session.skipNotice {
+            HStack(spacing: 12) {
+                switch notice {
+                case .introSkipped:
+                    Text(L10n.text("Intro skipped"))
+                    Button(L10n.text("Undo")) { session.undoIntroSkip() }
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("player.skipNotice.undo")
+                case .outroIn(let seconds):
+                    Text(L10n.text("Skipping the outro in %@ s", String(seconds)))
+                        .contentTransition(.numericText(countsDown: true))
+                        .monospacedDigit()
+                    Button(L10n.text("Cancel")) { session.keepOutro() }
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("player.skipNotice.keep")
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .playerSurface(.regular.interactive(), in: Capsule(), backed: true)
+            .foregroundStyle(.white)
+            .animation(.smooth(duration: 0.25), value: notice)
+            .padding(.leading, 20).padding(.bottom, bottom)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .transition(.opacity)
+            .accessibilityIdentifier("player.skipNotice")
+        }
+    }
+}
+
+extension View {
+    /// A settings sheet over the player, dark like the player. A player at the top of a page makes only its own views
+    /// dark (`PlayerScheme`); before iOS 26 a sheet it opens inherits that for its text but keeps the phone's light
+    /// background, so on a phone in light mode the sheet showed white text on a white form (#533).
+    /// The Mac's sheets keep the window's appearance, as before.
+    @ViewBuilder func playerSheet() -> some View {
+        #if os(iOS)
+        preferredColorScheme(.dark)
+        #else
+        self
+        #endif
+    }
+}
+#endif

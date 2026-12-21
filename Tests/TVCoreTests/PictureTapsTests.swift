@@ -1,0 +1,212 @@
+import Foundation
+import Testing
+@testable import TVCore
+
+@Test func aTapWaitsBeforeTogglingControlsAndTwoOnASideSkip() {
+    var taps = PictureTaps()
+    #expect(taps.tap(at: 0, in: .forward) == .wait)
+    #expect(taps.tap(at: 0.2, in: .forward) == .skip(seconds: 10, total: 10, first: true))
+    // The second tap cancelled the pending single tap, so settling does nothing.
+    #expect(taps.settle() == false)
+    // Each further tap soon after skips 10 more without waiting.
+    #expect(taps.tap(at: 0.8, in: .forward) == .skip(seconds: 10, total: 20, first: false))
+    #expect(taps.tap(at: 1.4, in: .forward) == .skip(seconds: 10, total: 30, first: false))
+    // Too late: a plain tap again.
+    #expect(taps.tap(at: 2.2, in: .forward) == .wait)
+    #expect(taps.tap(at: 2.4, in: .back) == .wait)
+    #expect(taps.tap(at: 2.6, in: .back) == .skip(seconds: -10, total: 10, first: true))
+    // The other side ends the run.
+    #expect(taps.tap(at: 2.8, in: .forward) == .wait)
+    #expect(taps.tap(at: 3.5, in: .forward) == .wait)
+    #expect(taps.tap(at: 3.9, in: .forward) == .wait)
+    #expect(taps.settle() == true)
+    #expect(taps.settle() == false)
+}
+
+@Test func twoTapsInTheMiddlePlayOrPauseOnceWithoutTogglingControls() {
+    var taps = PictureTaps()
+    #expect(taps.tap(at: 0, in: .middle) == .wait)
+    #expect(taps.tap(at: 0.25, in: .middle) == .togglePlayback)
+    #expect(taps.settle() == false)
+    #expect(taps.tap(at: 0.4, in: .middle) == .wait)
+    #expect(taps.tap(at: 0.6, in: .middle) == .togglePlayback)
+    // A side tap and then a middle one are two single taps.
+    #expect(taps.tap(at: 5, in: .back) == .wait)
+    #expect(taps.tap(at: 5.1, in: .middle) == .wait)
+    #expect(taps.settle() == true)
+    // Once a single tap has settled, the next tap starts fresh rather than pairing with it.
+    #expect(taps.tap(at: 5.2, in: .middle) == .wait)
+    taps.cancel()
+    #expect(taps.settle() == false)
+    #expect(taps.tap(at: 5.3, in: .middle) == .wait)
+}
+
+@Test func pictureZonesAreThirdsWhenThereIsATimeline() {
+    #expect(PictureTaps.zone(x: 10, width: 900, seekable: true) == .back)
+    #expect(PictureTaps.zone(x: 450, width: 900, seekable: true) == .middle)
+    #expect(PictureTaps.zone(x: 890, width: 900, seekable: true) == .forward)
+    #expect(PictureTaps.zone(x: 890, width: 900, seekable: false) == .middle)
+    #expect(PictureTaps.zone(x: 10, width: 0, seekable: true) == .middle)
+}
+
+@Test func slidingAcrossThePictureMovesUpToThreeMinutes() {
+    #expect(PictureSeek.target(from: 600, moved: 450, width: 900, duration: 2700) == 690)
+    #expect(PictureSeek.target(from: 600, moved: -900, width: 900, duration: 2700) == 420)
+    // A short video: the width is the whole video.
+    #expect(PictureSeek.target(from: 30, moved: 450, width: 900, duration: 120) == 90)
+    #expect(PictureSeek.target(from: 30, moved: -900, width: 900, duration: 120) == 0)
+    #expect(PictureSeek.target(from: 100, moved: 900, width: 900, duration: 120) == 120)
+    #expect(PictureSeek.target(from: 100, moved: .nan, width: 900, duration: 120) == 100)
+    #expect(PictureSeek.target(from: 100, moved: 10, width: 0, duration: 120) == 100)
+}
+
+@Test func aFastSwipeStretchesTheSeekSpanAndASlowOneKeepsIt() {
+    // Slow and still: the three-minute span, as before.
+    #expect(PictureSeek.span(for: 0) == 180)
+    #expect(PictureSeek.span(for: 300) == 180)
+    #expect(PictureSeek.span(for: -300) == 180)
+    // Twice as fast as the stretch point: twice the span.
+    #expect(PictureSeek.span(for: 1200) == 360)
+    // A full-width fast swipe crosses six minutes of a 45-minute video.
+    #expect(PictureSeek.target(from: 600, moved: 900, width: 900, duration: 2700, span: PictureSeek.span(for: 1200)) == 960)
+    #expect(PictureSeek.secondsPerPoint(width: 900, duration: 2700, span: PictureSeek.span(for: 1200)) == 0.4)
+}
+
+@Test func slidingUpOrDownSetsALevelAwayFromTheEdges() {
+    #expect(PictureLevel.value(from: 0.5, moved: -300, height: 800) == 1)
+    #expect(PictureLevel.value(from: 0.5, moved: 150, height: 800) == 0.25)
+    #expect(PictureLevel.value(from: 0.2, moved: 600, height: 800) == 0)
+    #expect(PictureLevel.value(from: 0.4, moved: .nan, height: 800) == 0.4)
+    #expect(PictureLevel.value(from: 0.4, moved: 10, height: 0) == 0.4)
+    #expect(!PictureLevel.slides(fromY: 20, height: 800))
+    #expect(PictureLevel.slides(fromY: 400, height: 800))
+    #expect(!PictureLevel.slides(fromY: 780, height: 800))
+}
+
+@Test func doubleTapsSkipTheChosenInterval() {
+    var taps = PictureTaps()
+    #expect(taps.tap(at: 0, in: .back, step: 30) == .wait)
+    #expect(taps.tap(at: 0.2, in: .back, step: 30) == .skip(seconds: -30, total: 30, first: true))
+    #expect(taps.tap(at: 0.7, in: .back, step: 30) == .skip(seconds: -30, total: 60, first: false))
+    // The skip buttons' symbols exist for each choice; anything else stored skips 10 seconds.
+    #expect(SkipInterval.seconds(45) == 45)
+    #expect(SkipInterval.seconds(7) == 10)
+    #expect(SkipInterval.symbol(forward: true, seconds: 5) == "goforward.5")
+    #expect(SkipInterval.symbol(forward: false, seconds: 0) == "gobackward.10")
+}
+
+@Test func aDoubleTapPlaysOrPausesUnlessSkippingIsTurnedOn() {
+    // Play or pause as it starts (#1745): with no side to skip on, two taps anywhere are two in the middle.
+    let name = "double-tap-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defer { defaults.removePersistentDomain(forName: name) }
+    #expect(PictureDoubleTap.action(nil, defaults) == .playPause)
+    var taps = PictureTaps()
+    let side = PictureTaps.zone(x: 10, width: 300, seekable: PictureDoubleTap.action(nil, defaults) == .seek)
+    #expect(taps.tap(at: 0, in: side) == .wait)
+    #expect(taps.tap(at: 0.2, in: side) == .togglePlayback)
+    #expect(taps.settle() == false)
+}
+
+@Test func theDoubleTapChoiceKeepsTheOldSwitchAndFallsBackWhereItCant() {
+    let name = "double-tap-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defer { defaults.removePersistentDomain(forName: name) }
+    // Double-Tap to Skip, turned on before the choice existed, is Seek (#3360).
+    defaults.set(true, forKey: PictureDoubleTap.legacyKey)
+    #expect(PictureDoubleTap.action(nil, defaults) == .seek)
+    // A choice made since wins; anything unknown stored reads as the old switch.
+    #expect(PictureDoubleTap.action("fullScreen", defaults) == .fullScreen)
+    #expect(PictureDoubleTap.action("sideways", defaults) == .seek)
+    // A choice that can't apply here does nothing rather than pause (#3880): Full Screen where the player can't
+    // leave it, Seek on live TV. The rest stay as chosen.
+    #expect(PictureDoubleTap.fullScreen.effective(canToggleFullScreen: false) == .off)
+    #expect(PictureDoubleTap.fullScreen.effective(canToggleFullScreen: true) == .fullScreen)
+    #expect(PictureDoubleTap.off.effective(canToggleFullScreen: false) == .off)
+    #expect(PictureDoubleTap.seek.effective(canToggleFullScreen: false, canSeek: true) == .seek)
+    #expect(PictureDoubleTap.seek.effective(canToggleFullScreen: true, canSeek: false) == .off)
+    #expect(PictureDoubleTap.fullScreen.effective(canToggleFullScreen: true, canSeek: false) == .fullScreen)
+    // Only Play/Pause pauses a live channel.
+    #expect(PictureDoubleTap.playPause.effective(canToggleFullScreen: false, canSeek: false) == .playPause)
+    let live = PictureDoubleTap.allCases.filter { $0.effective(canToggleFullScreen: false, canSeek: false) == .playPause }
+    #expect(live == [.playPause])
+}
+
+@Test func castingKeepsDoubleTapsFromRestartingTheLocalPlayer() {
+    for choice in PictureDoubleTap.allCases {
+        let action = choice.effective(canToggleFullScreen: true, playingElsewhere: true)
+        #expect(action == (choice == .fullScreen ? .fullScreen : .off))
+        #expect(choice.effective(canToggleFullScreen: false, playingElsewhere: true) == .off)
+    }
+}
+
+@Test func backgroundSoundTakesThePlaceOfPictureInPictureOnLeaving() {
+    let name = "background-sound-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defer { defaults.removePersistentDomain(forName: name) }
+    #expect(!BackgroundSound.isOn(defaults))
+    #expect(PictureInPicturePreference.startsWhenLeaving(defaults))
+    defaults.set(true, forKey: BackgroundSound.key)
+    // Picture in Picture stays on for its button; only leaving no longer starts it (#2968).
+    #expect(PictureInPicturePreference.isOn(defaults))
+    #expect(!PictureInPicturePreference.startsWhenLeaving(defaults))
+}
+
+@Test func thePlayerOptionsReadTheirStoredChoices() {
+    #expect(LockButtonSide.side("right") == .right)
+    #expect(LockButtonSide.side("") == .left)
+    #expect(LockButtonSide.side("middle") == .left)
+    // The battery as iOS reports it, in steps of 5%.
+    #expect(BatteryPercentage.percent(0.6) == 60)
+    #expect(BatteryPercentage.percent(0.05) == 5)
+    #expect(BatteryPercentage.percent(1.2) == 100)
+    #expect(BatteryPercentage.percent(-1) == 0)
+    #expect(BatteryPercentage.percent(.nan) == 0)
+    // Picture in Picture is on until turned off.
+    let name = "player-options-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defer { defaults.removePersistentDomain(forName: name) }
+    #expect(PictureInPicturePreference.isOn(defaults))
+    defaults.set(false, forKey: PictureInPicturePreference.key)
+    #expect(!PictureInPicturePreference.isOn(defaults))
+}
+
+@Test func controlsHideDelayChoicesIncludeOneAndAHalfAndFourSeconds() {
+    let choices = PlayerControlsHideDelay.choices
+    #expect(choices == [1, 1.5, 2, 2.5, 3, 4, 5])
+    #expect(choices == choices.sorted())
+    #expect(Set(choices).count == choices.count)
+    #expect(choices.contains(1.5))
+    #expect(choices.contains(4))
+    #expect(!choices.contains(3.5))
+}
+
+@Test func controlsHideDelayReadsAndNormalizesStoredValues() throws {
+    let name = "controls-hide-delay-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+
+    // Unset (or 0): each place keeps its own delay.
+    #expect(PlayerControlsHideDelay.value(fallback: 2.5, defaults) == 2.5)
+    defaults.set(1.5, forKey: PlayerControlsHideDelay.key)
+    #expect(PlayerControlsHideDelay.value(fallback: 2.5, defaults) == 1.5)
+    defaults.set(4.0, forKey: PlayerControlsHideDelay.key)
+    #expect(PlayerControlsHideDelay.value(fallback: 2.5, defaults) == 4)
+    // A 3.5 s value saved before the choice was removed plays and shows as 3 s.
+    defaults.set(3.5, forKey: PlayerControlsHideDelay.key)
+    #expect(PlayerControlsHideDelay.value(fallback: 2.5, defaults) == 3)
+    #expect(PlayerControlsHideDelay.normalized(3.5) == 3)
+    #expect(PlayerControlsHideDelay.normalized(2.5) == 2.5)
+    #expect(PlayerControlsHideDelay.normalized(0) == 0)
+    // Zero or below falls back to the place's own delay.
+    defaults.set(-1.0, forKey: PlayerControlsHideDelay.key)
+    #expect(PlayerControlsHideDelay.value(fallback: 2.5, defaults) == 2.5)
+    // migrate rewrites 3.5 once and leaves other stored values alone.
+    defaults.set(3.5, forKey: PlayerControlsHideDelay.key)
+    PlayerControlsHideDelay.migrate(defaults)
+    #expect(defaults.double(forKey: PlayerControlsHideDelay.key) == 3)
+    PlayerControlsHideDelay.migrate(defaults)
+    #expect(defaults.double(forKey: PlayerControlsHideDelay.key) == 3)
+    // Every choice round-trips unnormalized.
+    for choice in PlayerControlsHideDelay.choices { #expect(PlayerControlsHideDelay.normalized(choice) == choice) }
+}
