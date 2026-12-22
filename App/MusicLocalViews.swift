@@ -191,7 +191,7 @@ struct MusicLocalArtistView: View {
                     #if os(macOS)
                     Text(title).font(.largeTitle.weight(.bold))
                     #endif
-                    Text(MusicCount.songs(tracks?.count ?? 0)).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                    Text(MusicCount.songs((tracks ?? []).count)).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                     HStack(spacing: 10) {
                         MusicOwnPlayButtons(tracks: tracks ?? [], source: title)
                         if !picker.active, !(tracks ?? []).isEmpty { MusicSelectButton(picker: picker).labelStyle(.iconOnly).controlButton() }
