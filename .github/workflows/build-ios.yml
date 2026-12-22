@@ -110,6 +110,56 @@ jobs:
           Scripts/build-script-host.sh
           Scripts/build-java-host.sh
 
+      # 设备端 Python 运行时（App 内嵌 CPython 3.14 + lxml/pycryptodome）。
+      # 之前漏了这一步：xcodebuild 的 embed-apple-python.sh 找不到 build/ApplePython/iphoneos 就只打一行
+      # warning 然后 exit 0，产出的 IPA 里没有 PythonHost/ 和 Frameworks/Python.framework，
+      # EmbeddedPythonHost.available 为 false → 所有 .py 源被 canBrowse 过滤掉，订阅页看起来就是空的。
+      # 单独一条缓存（key 与原生库 v3 不共用），不动 nx-native-v3 的 path 列表，缓存命中不受影响。
+      - name: Restore on-device Python runtime cache
+        id: cache-python
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/ApplePython
+            build/apple-python
+          key: nx-python-ios-v1-${{ runner.os }}-${{ hashFiles('Scripts/build-apple-python.sh', 'Scripts/build-apple-python-wheels.sh', 'Runtime/PythonHost/requirements.txt') }}
+          restore-keys: |
+            nx-python-ios-v1-${{ runner.os }}-
+
+      - name: Build on-device Python runtime (CPython 3.14 for iOS)
+        if: steps.cache-python.outputs.cache-hit != 'true'
+        run: |
+          if command -v python3.14 >/dev/null 2>&1; then
+            export HOST_PYTHON="$(command -v python3.14)"
+          else
+            brew install python@3.14
+            export HOST_PYTHON="$(brew --prefix python@3.14)/bin/python3.14"
+          fi
+          "$HOST_PYTHON" --version
+          JOBS=4 Scripts/build-apple-python.sh ios
+          test -f build/ApplePython/iphoneos/PythonHost/host.py
+          test -f build/ApplePython/iphoneos/Frameworks/Python.framework/Python
+          du -sh build/ApplePython/iphoneos
+
+      - name: Check Python runtime built
+        id: python-ready
+        if: always() && steps.cache-python.outputs.cache-hit != 'true'
+        run: |
+          if [ -f build/ApplePython/iphoneos/PythonHost/host.py ] && [ -f build/ApplePython/iphoneos/Frameworks/Python.framework/Python ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save on-device Python runtime cache
+        if: always() && steps.python-ready.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/ApplePython
+            build/apple-python
+          key: nx-python-ios-v1-${{ runner.os }}-${{ hashFiles('Scripts/build-apple-python.sh', 'Scripts/build-apple-python-wheels.sh', 'Runtime/PythonHost/requirements.txt') }}
+
       - name: Build embedded Apple runtime (libTVAppleRuntime.a + jni headers)
         run: |
           # Builds the iOS static runtime (OpenJDK mobile, JNA, capstone, keystone, unicorn)
@@ -181,8 +231,13 @@ jobs:
           cp -R "$APP" build/ipa/Payload/
           # ad-hoc sign so sideload tools accept the bundle
           codesign --force --deep --sign - build/ipa/Payload/*.app
-          # sanity: the app bundle must contain the executable
+          # sanity: the app bundle must contain the executable and every on-device runtime;
+          # a missing runtime silently hides its sources from every source list
           test -f build/ipa/Payload/TVBox-iOS.app/TVBox-iOS || { echo "APP BUNDLE EMPTY"; exit 1; }
+          test -f "$APP/PythonHost/host.py" || { echo "Python runtime missing from app bundle"; exit 1; }
+          test -f "$APP/Frameworks/Python.framework/Python" || { echo "Python.framework missing from app bundle"; exit 1; }
+          test -f "$APP/JavaHost/host.jar" || { echo "Java host missing from app bundle"; exit 1; }
+          test -f "$APP/Frameworks/NodeMobile.framework/NodeMobile" || { echo "Node runtime missing from app bundle"; exit 1; }
           cd build/ipa
           zip -q -r ../nx眏匣-unsigned.ipa Payload
           cd ../..
