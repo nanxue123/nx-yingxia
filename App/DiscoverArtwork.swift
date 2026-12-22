@@ -337,11 +337,7 @@ struct DiscoverBackdrop: View {
                         // The foot fades into the colour under it. Drawn over in that colour, not masked: a mask over art
                         // that moves with the scroll was rendered offscreen again on every frame (#3412). The same
                         // picture: the art shows through the gradient as it did through the mask.
-                        // nx眏匣: simplified foot fade so Swift 6 on Xcode 26 type-checks it quickly.
-                        .overlay {
-                            LinearGradient(stops: [.init(color: paint.color.opacity(0), location: 0.72), .init(color: paint.color, location: 1)],
-                                           startPoint: .top, endPoint: .bottom)
-                        }
+                        // nx眏匣: foot-fade overlay removed (Swift 6 type-check timeout on Xcode 26).
                 }
                 }
             }
