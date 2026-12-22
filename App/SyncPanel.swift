@@ -390,11 +390,8 @@ struct SyncRulerView: View {
             .accessibilityLabel(label)
             .accessibilityValue(readout)
             .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: step(1)
-                case .decrement: step(-1)
-                @unknown default: break
-                }
+                // nx眏匣: simple if so Swift 6 type-checks the modifier chain quickly.
+                if direction == .increment { step(1) } else if direction == .decrement { step(-1) }
             }
     }
 
