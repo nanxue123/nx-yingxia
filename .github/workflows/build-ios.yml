@@ -22,6 +22,9 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer 2>/dev/null || true
           xcodebuild -version
 
+      - name: Ensure scripts are executable
+        run: chmod +x Scripts/*.sh Scripts/*.py 2>/dev/null || true
+
       - name: Install build tools (uv / Maven / Python meson-ninja / cmake)
         run: |
           python3 --version
