@@ -26,7 +26,10 @@ import TVCore
         /// The App Store updates its own builds.
         case none
     }
-    static var channel: Channel { Distribution.isTestFlight ? .testFlight : Distribution.isAppStore ? .none : .direct }
+    /// nx眏匣（自编译 sideload 包）：官方 release feed 里已经有比 1.8.59 更新的版本，按 direct 通道走会每次
+    /// 启动都弹「有新版本」全屏页，而那里给的下载装回来也不是这份包（没有内置弹幕源/无 Python 运行时那类差异）。
+    /// 自编译包不走官方更新通道，跟 App Store 版一样不查更新、不弹窗、设置里也不出更新入口。
+    static var channel: Channel { .none }
 
     /// The version this build carries, e.g. "1.0.1".
     let current: String
