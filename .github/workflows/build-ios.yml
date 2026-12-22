@@ -81,6 +81,7 @@ jobs:
 
       - name: Build iOS app (unsigned, device)
         run: |
+          set -o pipefail
           xcodebuild -project TVBox.xcodeproj -scheme TVBox-iOS \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData-ios \
@@ -100,7 +101,9 @@ jobs:
           mkdir -p build/ipa/Payload
           cp -R "$APP" build/ipa/Payload/
           # ad-hoc sign so sideload tools accept the bundle
-          codesign --force --deep --sign - build/ipa/Payload/*.app || true
+          codesign --force --deep --sign - build/ipa/Payload/*.app
+          # sanity: the app bundle must contain the executable
+          test -f build/ipa/Payload/TVBox-iOS.app/TVBox-iOS || { echo "APP BUNDLE EMPTY"; exit 1; }
           cd build/ipa
           zip -q -r ../nx眏匣-unsigned.ipa Payload
           cd ../..
