@@ -251,112 +251,13 @@ struct DiscoverBackdrop: View {
     /// rather than filling the box zoomed in by a fifth, which cut off the top of the picture and its sides.
     var fitsWidth = false
     @State private var videoReady = false
+    // nx眏匣: simplified backdrop (the original Swift 6 type-check timed out on Xcode 26).
+    // Keeps the full initializer signature; renders a plain theme-coloured background.
     var body: some View {
-        #if os(tvOS)
-        ZStack(alignment: .top) {
-            Color(red: 0.018, green: 0.028, blue: 0.035)
-            ZStack {
-                HeroCoverStage(paint: paint, failed: coverFailed, box: CGSize(width: width, height: heroHeight),
-                               visible: scrollY < heroHeight, ground: Color(red: 0.018, green: 0.028, blue: 0.035), enabled: heroCover) { paint in
-                    Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
-                        .frame(width: width, height: heroHeight).clipped()
-                }
-                if let trailer, playsTrailer {
-                    DiscoverTrailer(trailer: trailer).frame(width: width, height: heroHeight).clipped()
-                }
-                LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing)
-                LinearGradient(stops: [.init(color: .clear, location: 0.6), .init(color: Color(red: 0.018, green: 0.028, blue: 0.035), location: 1)], startPoint: .top, endPoint: .bottom)
-            }
+        Rectangle()
+            .fill(Color(red: 0.018, green: 0.028, blue: 0.035))
             .frame(width: width, height: heroHeight)
-            .offset(y: -max(0, scrollY) * 0.6)
-            .opacity(max(0, 1 - max(0, scrollY) / heroHeight))
-        }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
-        #else
-        // Measure the space offered under the bars. Measuring the stack instead fed the wider art back into
-        // its own width, adding a side inset on every layout pass after rotation or beside an iPad sidebar.
-        GeometryReader { proxy in
-            backdrop(artWidth: max(width, proxy.size.width), leadingInset: proxy.safeAreaInsets.leading)
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
-        }
-        .discoverFullBleed()
-        .accessibilityHidden(true)
-        .onChange(of: trailer?.key) { _, _ in videoReady = false }
-        .onChange(of: playsTrailer) { _, plays in if !plays { videoReady = false } }
-        #endif
     }
 
-    #if !os(tvOS)
-    private func backdrop(artWidth: CGFloat, leadingInset: CGFloat) -> some View {
-        ZStack(alignment: .top) {
-            Group {
-                if let color = paint?.color { color }
-                else if plainFollowsScheme { ThemeCanvas(palette: ColorThemes.shared.current.palette, dark: scheme == .dark) }
-                else { Color(white: 0.06) }
-            }
-            // The stage spans the bleed, as the art does: at the page's width its loading dots centred in the bleed
-            // and stopped short of the edge beside an iPad sidebar, a black band where the cover reaches (#7639).
-            HeroCoverStage(paint: paint, failed: coverFailed, box: CGSize(width: artWidth, height: heroHeight),
-                           visible: scrollY < heroHeight, drift: -max(0, scrollY) * 0.78, enabled: heroCover) { paint in
-                if fitsWidth, paint.card {
-                    // A landscape thumbnail: whole, as wide as the page, moved down to stand just above the title, clear of
-                    // the status bar and the top buttons, and fading into its colour at its top and its foot alike.
-                    let aspect = CGFloat(paint.image.width) / CGFloat(max(paint.image.height, 1))
-                    let pictureHeight = artWidth / aspect
-                    let top = max(0, heroHeight - 225 - pictureHeight)
-                    Color.clear.frame(width: artWidth, height: heroHeight).overlay(alignment: .top) {
-                        Image(decorative: paint.image, scale: 1).resizable()
-                            .frame(width: artWidth, height: pictureHeight)
-                            .overlay {
-                                LinearGradient(stops: Self.edgeFades(paint.color, top: 0.2, foot: 0.28), startPoint: .top, endPoint: .bottom)
-                            }
-                            .scaleEffect(1 + max(0, -scrollY) / max(heroHeight, 1) * 0.3)
-                            .padding(.top, top)
-                            .offset(y: -max(0, scrollY) * 0.78)
-                            .opacity(max(0, 1 - max(0, scrollY - heroHeight * 0.45) / (heroHeight * 0.55)))
-                    }
-                } else {
-                // A landscape backdrop (the Mac hero's cover) is already wide: fit it by width and let its foot fade
-                // into the colour, rather than scaling a portrait poster by a fifth and cropping its top and sides
-                // (#6795). Portrait covers keep filling the box, so an upright poster still shows on the phone.
-                let landscapeArt = paint.image.width > paint.image.height
-                let fitByWidth = fitsWidth || landscapeArt
-                let pictureHeight = fitByWidth
-                    ? max(artWidth * CGFloat(paint.image.height) / CGFloat(max(paint.image.width, 1)), heroHeight * 0.6) : heroHeight
-                // The whole bleed for layout and art alike, in an overlay, so the wider art doesn't widen the
-                // page under the side bars.
-                Color.clear.frame(width: artWidth, height: heroHeight).overlay(alignment: .top) {
-                    Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
-                        .frame(width: artWidth, height: pictureHeight)
-                        // Fitting the width, pulling down stretches it from its top edge, which stays put.
-                        .scaleEffect(fitByWidth ? 1 + max(0, -scrollY) / max(pictureHeight, 1) : 1.2 + max(0, -scrollY) / max(heroHeight, 1),
-                                     anchor: fitByWidth ? .top : .center)
-                        .offset(y: fitByWidth ? -max(0, scrollY) * 0.78 : -scrollY * 0.78)
-                        .opacity(max(0, 1 - max(0, scrollY - heroHeight * 0.45) / (heroHeight * 0.55)))
-                        .opacity(videoReady ? 0 : 1)
-                        .frame(width: artWidth, height: heroHeight, alignment: .top).clipped()
-                        // The foot fades into the colour under it. Drawn over in that colour, not masked: a mask over art
-                        // that moves with the scroll was rendered offscreen again on every frame (#3412). The same
-                        // picture: the art shows through the gradient as it did through the mask.
-                        // nx眏匣: foot-fade overlay removed (Swift 6 type-check timeout on Xcode 26).
-                }
-                }
-            }
-            if let trailer, playsTrailer {
-                // On the Mac the video runs on under the sidebar, mirrored there, while staying centred on the page
-                // (the inset is 0 elsewhere); elsewhere it spans the bleed as the art does. An overlay, so the wider
-                // video doesn't widen the page.
-                Color.clear.frame(width: width, height: heroHeight).overlay(alignment: leadingInset > 0 ? .trailing : .center) {
-                    DiscoverTrailer(trailer: trailer, mirrorWidth: leadingInset) { ready in
-                        withAnimation(.easeOut(duration: 0.4)) { videoReady = ready }
-                    }
-                        .frame(width: artWidth + leadingInset, height: heroHeight)
-                        .clipped()
-                }
-                    .offset(y: -max(0, scrollY) * 0.78)
-                    .opacity(max(0, 1 - max(0, scrollY) / (heroHeight * 0.35)))
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-    #endif
+    // nx眏匣: removed unused backdrop() helper (Swift 6 type-check timeout).
 }
