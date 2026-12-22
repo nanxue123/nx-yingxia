@@ -45,10 +45,12 @@ jobs:
           fi
           # xcodegen is installed here but run after runtime hosts are built (it validates build/* dirs)
           brew install xcodegen
+          # autoconf/automake/libtool/pkg-config are needed by the OpenJDK mobile configure step
+          brew install autoconf automake libtool pkg-config
 
       - name: Restore native framework cache
         id: cache-native
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/Library/Caches/tvbox-ffmpeg
@@ -57,7 +59,9 @@ jobs:
             ~/Library/Caches/tvbox-mpv
             build/apple-runtime
             build/AppleRuntime
-          key: nx-native-v2-${{ runner.os }}
+          key: nx-native-v3-${{ runner.os }}
+          restore-keys: |
+            nx-native-
 
       - name: Build native frameworks (FFmpeg / libass / sherpa-onnx / mpv)
         run: |
@@ -85,6 +89,19 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           if [ -z "${JAVA_HOME:-}" ]; then export JAVA_HOME="$(/usr/libexec/java_home)"; fi
           JOBS=3 Scripts/package-apple-runtime.sh ios
+
+      - name: Save native framework cache (always)
+        if: always() && steps.cache-native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/tvbox-ffmpeg
+            ~/Library/Caches/tvbox-libass
+            ~/Library/Caches/tvbox-sherpa-onnx
+            ~/Library/Caches/tvbox-mpv
+            build/apple-runtime
+            build/AppleRuntime
+          key: nx-native-v3-${{ runner.os }}
 
       - name: Regenerate Xcode project from project.yml
         run: |
