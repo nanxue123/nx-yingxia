@@ -76,6 +76,22 @@ jobs:
           Scripts/build-script-host.sh
           Scripts/build-java-host.sh
 
+      - name: Provide JNI headers for the native bridge
+        run: |
+          # Xcode compiles Runtime/AppleRuntime/Native/AppleRuntime.m which includes <jni.h>.
+          # Copy the JDK headers into the path project.yml's HEADER_SEARCH_PATHS expects.
+          set -e
+          if [ -z "${JAVA_HOME:-}" ]; then
+            export JAVA_HOME="$(/usr/libexec/java_home)"
+          fi
+          echo "JAVA_HOME=$JAVA_HOME"
+          for plat in iphoneos iphonesimulator appletvos appletvsimulator; do
+            mkdir -p "build/AppleRuntime/$plat/include"
+            cp "$JAVA_HOME/include/jni.h" "build/AppleRuntime/$plat/include/"
+            cp "$JAVA_HOME/include/darwin/jni_md.h" "build/AppleRuntime/$plat/include/"
+          done
+          ls -la build/AppleRuntime/iphoneos/include/
+
       - name: Regenerate Xcode project from project.yml
         run: |
           xcodegen generate
