@@ -15,6 +15,12 @@ struct WatchNowPhonePage: View {
     /// The bar's Clear history asking, as on the history page itself (#3520).
     @State private var confirmsDelete = false
 
+    /// nx眏匣: explicit internal init (Swift 6 made the synthesised memberwise init private when stored properties are private).
+    init(config: Subscription, sections: Set<HomeSection>) {
+        self.config = config
+        self.sections = sections
+    }
+
     /// The newest titles Continue Watching lists, for the hero (#7932).
     private var upNext: [PlaybackHistoryEntry] {
         guard sections.contains(.upNext) else { return [] }
