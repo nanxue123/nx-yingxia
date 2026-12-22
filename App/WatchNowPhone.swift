@@ -68,6 +68,14 @@ struct WatchNowPhonePage: View {
                 })
                 .scrollIndicators(.hidden)
             }
+            // nx眏匣: the hero's backdrop stops at the hero's foot, so past it the page showed whatever sat under the
+            // ZStack: the app's own canvas, which is cool white when the system is in light appearance, while the rows
+            // themselves were flipped to the cover's dark scheme by `WatchNowPhoneTheme`. Black rows on a white page.
+            // The whole page is on the cover's colour, so it gets a canvas of the same light/dark as the rows take.
+            .background {
+                if entries.isEmpty { Backdrop() }
+                else { Backdrop().environment(\.colorScheme, hero.paint?.isDark == false ? .light : .dark) }
+            }
             #if os(macOS)
             // As Discover: the hero from the window's top edge, not from below the toolbar.
             .ignoresSafeArea(edges: entries.isEmpty ? [] : .top)
