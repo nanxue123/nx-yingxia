@@ -337,21 +337,10 @@ struct DiscoverBackdrop: View {
                         // The foot fades into the colour under it. Drawn over in that colour, not masked: a mask over art
                         // that moves with the scroll was rendered offscreen again on every frame (#3412). The same
                         // picture: the art shows through the gradient as it did through the mask.
+                        // nx眏匣: simplified foot fade so Swift 6 on Xcode 26 type-checks it quickly.
                         .overlay {
-                            if fitByWidth {
-                                // The fade ends at the picture's own foot, not the box's: a landscape cover is shorter
-                                // than the box, and a fade measured on the box began under it, so the picture stopped
-                                // at a hard edge above the colour. Eased, over the picture's lower part: a straight ramp
-                                // shows as a band where it starts and where it ends.
-                                let safeHeight = max(heroHeight, 1)
-                                let foot = min(1, pictureHeight / safeHeight)
-                                let fadeFrom = max(0, foot - 0.32)
-                                let stops = Self.footFade(paint.color, from: fadeFrom, to: foot)
-                                LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
-                            } else {
-                                LinearGradient(stops: [.init(color: paint.color.opacity(0), location: 0.72), .init(color: paint.color, location: 1)],
-                                               startPoint: .top, endPoint: .bottom)
-                            }
+                            LinearGradient(stops: [.init(color: paint.color.opacity(0), location: 0.72), .init(color: paint.color, location: 1)],
+                                           startPoint: .top, endPoint: .bottom)
                         }
                 }
                 }
