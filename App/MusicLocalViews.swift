@@ -199,9 +199,9 @@ struct MusicLocalArtistView: View {
                     .fixedSize()
                 }
                 .padding(.bottom, 20)
-                let tracks = tracks ?? []
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                    MusicTrackRow(track: track, picker: picker, pickable: tracks) { store.music.play(MusicOwnPlayButtons.queue(tracks, start: index, source: title)) }
+                let resolvedTracks = tracks ?? []
+                ForEach(Array(resolvedTracks.enumerated()), id: \.element.id) { index, track in
+                    MusicTrackRow(track: track, picker: picker, pickable: resolvedTracks) { store.music.play(MusicOwnPlayButtons.queue(resolvedTracks, start: index, source: title)) }
                 }
             }
             .glassRowInsets()
