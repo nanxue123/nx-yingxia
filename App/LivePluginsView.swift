@@ -261,9 +261,9 @@ struct LivePluginOfferSection: View {
         }
     }
 
-    private enum State { case available, update, installed }
+    private enum PluginState { case available, update, installed }
 
-    private func state(_ entry: LivePlugins.Entry) -> State {
+    private func state(_ entry: LivePlugins.Entry) -> PluginState {
         guard let current = LivePlugins.shared.installed(entry.pluginId) else { return .available }
         return current.source != nil && LivePlugins.hasUpdate(entry, for: current) ? .update : .installed
     }
