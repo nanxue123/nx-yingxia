@@ -88,12 +88,12 @@ jobs:
           xcodebuild -project TVBox.xcodeproj -scheme TVBox-iOS \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData-ios \
-            -configuration Release \
+            -configuration Debug \
             AETHER=0 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build/ios-build.log
-          APP="build/DerivedData-ios/Build/Products/Release-iphoneos/TVBox-iOS.app"
-          [ -d "$APP" ] || APP="build/DerivedData-ios/Build/Products/Release-iphoneos/$(find build/DerivedData-ios/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -exec basename {} \; | head -1)"
+          APP="build/DerivedData-ios/Build/Products/Debug-iphoneos/TVBox-iOS.app"
+          [ -d "$APP" ] || APP="build/DerivedData-ios/Build/Products/Debug-iphoneos/$(find build/DerivedData-ios/Build/Products/Debug-iphoneos -maxdepth 1 -name '*.app' -exec basename {} \; | head -1)"
           echo "APP=$APP"
           test -d "$APP"
           echo "$APP" > build/app_path.txt
