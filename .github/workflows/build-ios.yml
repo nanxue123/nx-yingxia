@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 180
+    timeout-minutes: 420
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -55,7 +55,9 @@ jobs:
             ~/Library/Caches/tvbox-libass
             ~/Library/Caches/tvbox-sherpa-onnx
             ~/Library/Caches/tvbox-mpv
-          key: nx-native-v1-${{ runner.os }}
+            build/apple-runtime
+            build/AppleRuntime
+          key: nx-native-v2-${{ runner.os }}
 
       - name: Build native frameworks (FFmpeg / libass / sherpa-onnx / mpv)
         run: |
@@ -76,21 +78,13 @@ jobs:
           Scripts/build-script-host.sh
           Scripts/build-java-host.sh
 
-      - name: Provide JNI headers for the native bridge
+      - name: Build embedded Apple runtime (libTVAppleRuntime.a + jni headers)
         run: |
-          # Xcode compiles Runtime/AppleRuntime/Native/AppleRuntime.m which includes <jni.h>.
-          # Copy the JDK headers into the path project.yml's HEADER_SEARCH_PATHS expects.
-          set -e
-          if [ -z "${JAVA_HOME:-}" ]; then
-            export JAVA_HOME="$(/usr/libexec/java_home)"
-          fi
-          echo "JAVA_HOME=$JAVA_HOME"
-          for plat in iphoneos iphonesimulator appletvos appletvsimulator; do
-            mkdir -p "build/AppleRuntime/$plat/include"
-            cp "$JAVA_HOME/include/jni.h" "build/AppleRuntime/$plat/include/"
-            cp "$JAVA_HOME/include/darwin/jni_md.h" "build/AppleRuntime/$plat/include/"
-          done
-          ls -la build/AppleRuntime/iphoneos/include/
+          # Builds the iOS static runtime (OpenJDK mobile, JNA, capstone, keystone, unicorn)
+          # and produces build/AppleRuntime/iphoneos/lib/libTVAppleRuntime.a + include/jni.h.
+          export PATH="$HOME/.local/bin:$PATH"
+          if [ -z "${JAVA_HOME:-}" ]; then export JAVA_HOME="$(/usr/libexec/java_home)"; fi
+          JOBS=3 Scripts/package-apple-runtime.sh ios
 
       - name: Regenerate Xcode project from project.yml
         run: |
