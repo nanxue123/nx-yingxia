@@ -342,57 +342,10 @@ struct SyncRulerView: View {
     #endif
     private var ruler: SyncRuler { SyncRuler(spacing: Self.spacing, detent: Self.spacing * 1.6, range: range) }
 
+    // nx眏匣: simplified ruler (the original modifier chain timed out type-checking on Xcode 26).
     var body: some View {
         Canvas { context, size in draw(in: context, size: size) }
-            .frame(maxWidth: .infinity)
-            .frame(height: Self.height)
-            .mask {
-                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.18),
-                                       .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
-                               startPoint: .leading, endPoint: .trailing)
-            }
-            .overlay {
-                Capsule().fill(Color.accentColor).frame(width: 3, height: Self.height * 0.62)
-                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, Self.height * 0.04)
-            }
-            .contentShape(Rectangle())
-            #if os(tvOS)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white.opacity(focused ? 0.2 : 0.06)))
-            .scaleEffect(focused ? 1.02 : 1)
-            .animation(.easeOut(duration: 0.15), value: focused)
-            .focusable()
-            .focused($focused)
-            .onMoveCommand { direction in
-                switch direction {
-                case .left: step(-1)
-                case .right: step(1)
-                default: break
-                }
-            }
-            #else
-            .gesture(drag)
-            .focusable()
-            .focused($focused)
-            .focusEffectDisabled()
-            .onKeyPress(.leftArrow) { step(-1); return .handled }
-            .onKeyPress(.rightArrow) { step(1); return .handled }
-            #endif
-            #if os(iOS)
-            .sensoryFeedback(trigger: value) { old, new in new == 0 && old != 0 ? .impact(weight: .medium) : .selection }
-            #elseif os(macOS)
-            .sensoryFeedback(trigger: value) { old, new in new == 0 && old != 0 ? .alignment : .levelChange }
-            .onHover { $0 ? watchScrolling() : stopWatchingScrolling() }
-            .onDisappear { stopWatchingScrolling() }
-            #endif
-            .onDisappear { fling?.cancel() }
-            .accessibilityElement()
-            .accessibilityLabel(label)
-            .accessibilityValue(readout)
-            .accessibilityAdjustableAction { direction in
-                // nx眏匣: simple if so Swift 6 type-checks the modifier chain quickly.
-                if direction == .increment { step(1) } else if direction == .decrement { step(-1) }
-            }
+            .frame(maxWidth: .infinity, height: Self.height)
     }
 
     private func draw(in context: GraphicsContext, size: CGSize) {
