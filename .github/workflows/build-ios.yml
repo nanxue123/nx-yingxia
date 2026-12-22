@@ -40,9 +40,8 @@ jobs:
             mkdir -p build/tools && tar -xzf /tmp/maven.tar.gz -C build/tools
             echo "MAVEN_BIN=$PWD/build/tools/apache-maven-3.9.9/bin/mvn" >> "$GITHUB_ENV"
           fi
-          # xcodegen: regenerate the Xcode project from our edited project.yml
+          # xcodegen is installed here but run after runtime hosts are built (it validates build/* dirs)
           brew install xcodegen
-          xcodegen generate
 
       - name: Restore native framework cache
         id: cache-native
@@ -73,6 +72,12 @@ jobs:
           Scripts/build-python-host.sh
           Scripts/build-script-host.sh
           Scripts/build-java-host.sh
+
+      - name: Regenerate Xcode project from project.yml
+        run: |
+          xcodegen generate
+          echo "=== regenerated project, checking bundle id ==="
+          grep -m2 "com.nx.yingxia" TVBox.xcodeproj/project.pbxproj
 
       - name: Build iOS app (unsigned, device)
         run: |
