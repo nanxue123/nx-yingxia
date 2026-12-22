@@ -345,7 +345,8 @@ struct SyncRulerView: View {
     // nx眏匣: simplified ruler (the original modifier chain timed out type-checking on Xcode 26).
     var body: some View {
         Canvas { context, size in draw(in: context, size: size) }
-            .frame(maxWidth: .infinity, height: Self.height)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.height)
     }
 
     private func draw(in context: GraphicsContext, size: CGSize) {
