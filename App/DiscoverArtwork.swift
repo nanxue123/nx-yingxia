@@ -343,9 +343,11 @@ struct DiscoverBackdrop: View {
                                 // than the box, and a fade measured on the box began under it, so the picture stopped
                                 // at a hard edge above the colour. Eased, over the picture's lower part: a straight ramp
                                 // shows as a band where it starts and where it ends.
-                                let foot = min(1, pictureHeight / max(heroHeight, 1))
-                                LinearGradient(stops: Self.footFade(paint.color, from: max(0, foot - 0.32), to: foot),
-                                               startPoint: .top, endPoint: .bottom)
+                                let safeHeight = max(heroHeight, 1)
+                                let foot = min(1, pictureHeight / safeHeight)
+                                let fadeFrom = max(0, foot - 0.32)
+                                let stops = Self.footFade(paint.color, from: fadeFrom, to: foot)
+                                LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
                             } else {
                                 LinearGradient(stops: [.init(color: paint.color.opacity(0), location: 0.72), .init(color: paint.color, location: 1)],
                                                startPoint: .top, endPoint: .bottom)
