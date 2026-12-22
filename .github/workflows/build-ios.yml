@@ -40,6 +40,9 @@ jobs:
             mkdir -p build/tools && tar -xzf /tmp/maven.tar.gz -C build/tools
             echo "MAVEN_BIN=$PWD/build/tools/apache-maven-3.9.9/bin/mvn" >> "$GITHUB_ENV"
           fi
+          # xcodegen: regenerate the Xcode project from our edited project.yml
+          brew install xcodegen
+          xcodegen generate
 
       - name: Restore native framework cache
         id: cache-native
