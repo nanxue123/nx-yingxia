@@ -194,7 +194,7 @@ struct MusicLocalArtistView: View {
                     Text(MusicCount.songs(tracks?.count ?? 0)).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                     HStack(spacing: 10) {
                         MusicOwnPlayButtons(tracks: tracks ?? [], source: title)
-                        if !picker.active, tracks?.isEmpty == false { MusicSelectButton(picker: picker).labelStyle(.iconOnly).controlButton() }
+                        if !picker.active, !(tracks ?? []).isEmpty { MusicSelectButton(picker: picker).labelStyle(.iconOnly).controlButton() }
                     }
                     .fixedSize()
                 }
