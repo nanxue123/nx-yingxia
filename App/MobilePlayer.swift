@@ -1667,7 +1667,7 @@ struct MobilePlayerView: View {
                 if buttonsOwnRow { Spacer(minLength: 0) }
                 if settings {
                     HStack(spacing: 0) {
-                        if danmaku { danmakuButton }
+                        if danmaku { danmakuButton; danmakuPanelButton }
                         if subtitles { subtitlesButton }
                         if speeds { speedButton }
                         if rotates { rotateButton }
@@ -1735,6 +1735,19 @@ struct MobilePlayerView: View {
         .accessibilityValue(L10n.text(showsDanmaku ? "On" : "Off"))
         .accessibilityAction(named: L10n.text("Danmaku Settings…")) { openPanel(.danmaku) }
         .accessibilityIdentifier("player.danmaku")
+    }
+
+    /// nx眏匣: the danmaku page of its own, one tap away, as the Android build puts it on the player's bar
+    /// (`showDanmuSetting` / `searchDanmuUi`). The whole sheet — what matched, its timing, searching another title
+    /// on another server, the comment list — used to be reachable only by holding the switch above for 0.45 s or
+    /// through the panel's Danmaku page, which read as the feature not being there at all.
+    private var danmakuPanelButton: some View {
+        Button { showsDanmakuSettings = true } label: {
+            Image(systemName: "text.magnifyingglass")
+        }
+        .buttonStyle(PlayerCircleStyle(size: 36))
+        .accessibilityLabel(L10n.text("Find Danmaku"))
+        .accessibilityIdentifier("player.danmakuPanel")
     }
 
     /// Subtitles (#3650): the panel on its Subtitles page, with the tracks, files, style and sync. Filled while subtitles

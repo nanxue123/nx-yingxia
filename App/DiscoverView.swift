@@ -421,6 +421,11 @@ struct DiscoverView: View {
                     } else { await model.load(refresh: true) }
                 }
             }
+            // nx眏匣: the hero's backdrop is a `width × heroHeight` box, so past the hero's foot the page showed whatever
+            // sat under the ZStack: the app's own canvas, cool white when the system is in light appearance, while the
+            // shelves were flipped to the hero's dark scheme by `DiscoverHeroTheme`. Same fault as Watch Now.
+            // The whole page is on the hero's colour, so it gets a canvas of the same light/dark the shelves take.
+            .background { Backdrop() }
             #if os(macOS)
             // The reader's own frame ignoring the safe area isn't enough on the Mac: what it holds still starts below the
             // window toolbar, leaving a band over the hero.
