@@ -738,7 +738,12 @@ public actor HLSProxy {
         let expected = response.expectedContentLength > 0 ? Int(response.expectedContentLength) : nil
         if response.statusCode == 206, let contentRange {
             let header = Self.header(code: 206, length: expected, mime: response.mimeType ?? "application/octet-stream", extra: "Content-Range: \(contentRange)\r\n")
-            await pipe(connection, header: header, first: first, rest: ended ? nil : iterator, task: stream.task, skip: 0, limit: nil, head: head, host: host)
+            // Where the file this part comes from starts in the upstream file: "bytes 100-199/500" -> 100.
+            var start = 0
+            let crRange = contentRange.components(separatedBy: " ").dropFirst().first ?? ""
+            if let text = crRange.components(separatedBy: "-").first, let number = Int(text) { start = number }
+            await pipe(connection, header: header, first: first, rest: ended ? nil : iterator, task: stream.task, skip: 0, limit: nil, head: head, host: host,
+                       url: url, origin: start, expected: expected)
             return
         }
         var body = first
@@ -763,15 +768,21 @@ public actor HLSProxy {
             }
         }
         let header = Self.header(code: code, length: length, mime: mime, extra: extra)
-        await pipe(connection, header: header, first: body, rest: ended ? nil : iterator, task: stream.task, skip: skip, limit: limit, head: head, host: host)
+        await pipe(connection, header: header, first: body, rest: ended ? nil : iterator, task: stream.task, skip: skip, limit: limit, head: head, host: host,
+                   url: url, origin: dropped, expected: length)
     }
 
     /// Writes `header`, then `first` and the rest of the upstream body in 64 KB pieces, each after the last was taken,
     /// leaving out `skip` bytes and stopping after `limit`. A reader that went away stops the upstream transfer.
+    /// A body the host cut short (fewer bytes than `expected`, the length the header promised) is fetched again from
+    /// where it stopped (`url`, `origin`: the upstream offset `origin + skip + written`), so a player never reads a
+    /// short segment as a complete one: FFmpeg's HLS demuxer (mpv) does not ask for it again, it decodes the gap as
+    /// corrupt packets and loses decoding and A/V sync.
     private func pipe(_ connection: NWConnection, header: Data, first: Data, rest: URLSession.AsyncBytes.AsyncIterator?,
-                      task: URLSessionDataTask, skip: Int, limit: Int?, head: Bool, host: String?) async {
+                      task: URLSessionDataTask, skip: Int, limit: Int?, head: Bool, host: String?,
+                      url: URL? = nil, origin: Int = 0, expected: Int? = nil) async {
         guard await write(connection, header), !head else { task.cancel(); finish(connection); return }
-        var skipping = skip, left = limit ?? Int.max
+        var skipping = skip, left = limit ?? Int.max, written = 0
         func take(_ data: Data) -> Data {
             var part = data
             if skipping > 0 { let cut = min(skipping, part.count); part = part.dropFirst(cut); skipping -= cut }
@@ -780,30 +791,84 @@ public actor HLSProxy {
             return Data(part)
         }
         let opening = take(first)
+        written += opening.count
         guard await write(connection, opening) else { task.cancel(); connection.cancel(); return }
-        if var rest, left > 0 {
+        if var iterator = rest, left > 0 {
             var chunk = Data()
             chunk.reserveCapacity(64 << 10)
             do {
-                while left > 0, let byte = try await rest.next() {
+                while left > 0, let byte = try await iterator.next() {
                     chunk.append(byte)
                     if chunk.count == 64 << 10 {
                         stats.received(chunk.count, from: host)
                         let part = take(chunk)
                         chunk.removeAll(keepingCapacity: true)
+                        written += part.count
                         guard await write(connection, part) else { task.cancel(); connection.cancel(); return }
                     }
                 }
                 stats.received(chunk.count, from: host)
                 let part = take(chunk)
-                guard await write(connection, part) else { task.cancel(); connection.cancel(); return }
+                if !part.isEmpty {
+                    written += part.count
+                    guard await write(connection, part) else { task.cancel(); connection.cancel(); return }
+                }
             } catch {
                 // The server dropped the segment midway: AVPlayer sees it end early and asks again.
                 stats.failed(host, status: nil, message: error.localizedDescription, code: (error as? URLError)?.code.rawValue)
                 task.cancel(); connection.cancel(); return
             }
         }
+        // Cut short: ask for the missing tail with a byte range, up to three times.
+        if let url, let expected, written < expected {
+            var resumes = 0
+            while written < expected, resumes < 3 {
+                resumes += 1
+                let from = origin + skip + written
+                do {
+                    let (stream, response) = try await open(url, range: "bytes=\(from)-")
+                    let contentRange = response.value(forHTTPHeaderField: "Content-Range") ?? ""
+                    guard response.statusCode == 206, contentRange.hasPrefix("bytes \(from)-") else {
+                        stream.task.cancel()
+                        break
+                    }
+                    var piece = stream.makeAsyncIterator()
+                    do {
+                        var chunk = Data()
+                        chunk.reserveCapacity(64 << 10)
+                        while left > 0, written < expected, let byte = try await piece.next() {
+                            chunk.append(byte)
+                            if chunk.count == 64 << 10 {
+                                stats.received(chunk.count, from: host)
+                                let part = take(chunk)
+                                chunk.removeAll(keepingCapacity: true)
+                                written += part.count
+                                guard await write(connection, part) else { stream.task.cancel(); task.cancel(); connection.cancel(); return }
+                            }
+                        }
+                        stats.received(chunk.count, from: host)
+                        let part = take(chunk)
+                        if !part.isEmpty {
+                            written += part.count
+                            guard await write(connection, part) else { stream.task.cancel(); task.cancel(); connection.cancel(); return }
+                        }
+                    } catch {
+                        stats.failed(host, status: nil, message: error.localizedDescription, code: (error as? URLError)?.code.rawValue)
+                    }
+                    stream.task.cancel()
+                    if resumes == 1 { repaired("resume", host: host, detail: "from=\(from)") }
+                } catch {
+                    stats.failed(host, status: nil, message: error.localizedDescription, code: (error as? URLError)?.code.rawValue)
+                }
+            }
+        }
         task.cancel()
+        if let expected, written < expected {
+            // Still short after the retries: a hard close, so the player sees a failed transfer, not a short segment.
+            stats.failed(host, status: nil, message: "short segment \(written)/\(expected)")
+            connection.cancel()
+            return
+        }
         finish(connection)
     }
 
