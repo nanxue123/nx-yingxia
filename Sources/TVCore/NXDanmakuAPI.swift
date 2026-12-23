@@ -40,7 +40,7 @@ public enum NXDanmakuAPI {
                 group.addTask { await candidateURLs(api, name: queryName, episode: queryEpisode) }
             }
             var merged: [String] = []
-            for list in group {
+            for await list in group {
                 for url in list where !url.isEmpty && !merged.contains(url) {
                     merged.append(url)
                     if merged.count >= maxCandidates { break }
@@ -62,7 +62,7 @@ public enum NXDanmakuAPI {
         guard !apis.isEmpty else { return [] }
         let queryName = normalizeTitle(name)
         let queryEpisode = normalizeEpisode(episode)
-        let lists = await withTaskGroup(of: [(String, [NXDanmakuSearchResult])].self) { group in
+        let lists = await withTaskGroup(of: (String, [NXDanmakuSearchResult]).self) { group in
             for (label, api) in apis {
                 group.addTask {
                     let results = await searchResults(api, name: queryName, episode: queryEpisode, label: label)
@@ -70,7 +70,7 @@ public enum NXDanmakuAPI {
                 }
             }
             var all: [(String, [NXDanmakuSearchResult])] = []
-            for entry in group { all.append(entry) }
+            for await entry in group { all.append(entry) }
             return all
         }
         var merged: [NXDanmakuSearchResult] = []
@@ -161,7 +161,7 @@ public enum NXDanmakuAPI {
     // MARK: - HTTP
 
     private static func makeRequest(_ url: String, timeout: TimeInterval) throws -> URLRequest {
-        guard let resolved = WebAddress.resolve(url) else { throw TVError.invalidURL }
+        let resolved = try WebAddress.resolve(url)
         var request = URLRequest(url: resolved, timeoutInterval: timeout)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         return request
@@ -245,7 +245,8 @@ public enum NXDanmakuAPI {
     private static func appendBuiltin(_ results: inout [NXDanmakuSearchResult], base: String, rows: [[String: Any]], animeName: String, episode: String) {
         let target = extractNumber(episode)
         for row in rows {
-            guard let id = firstString(row, "episodeId", "id") else { continue }
+            let id = firstString(row, "episodeId", "id")
+            if id.isEmpty { continue }
             let epName = firstString(row, "episodeTitle", "title", "name")
             let name = animeName.isEmpty ? epName : animeName + " " + epName
             let display = name.isEmpty ? id : name
@@ -278,9 +279,10 @@ public enum NXDanmakuAPI {
         var first: EpisodeMatch?
         var firstMandarin: EpisodeMatch?
         for row in rows {
-            guard let id = firstString(row, "episodeId", "id") else { continue }
+            let id = firstString(row, "episodeId", "id")
+            if id.isEmpty { continue }
             let title = firstString(row, "episodeTitle", "title", "name")
-            let numberText = firstString(row, "episodeNumber", "number", "sort") ?? ""
+            let numberText = firstString(row, "episodeNumber", "number", "sort")
             let number = Int(numberText) ?? extractNumber(numberText)
             let match = EpisodeMatch(id: id, title: title, number: number)
             if first == nil { first = match }
