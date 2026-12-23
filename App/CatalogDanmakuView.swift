@@ -307,6 +307,21 @@ import UniformTypeIdentifiers
         offset = 0; revision = UUID(); automaticState = "loaded"; enabled = true
     }
 
+    /// nx眏匣: loads a direct XML/JSON comment URL returned by the Android-style search (`NXDanmakuAPI`).
+    func load(directURL: String, title: String) async throws {
+        let text = try await NXDanmakuAPI.load(directURL)
+        let parsed = try NXDanmakuAPI.parse(text)
+        try Task.checkCancellation()
+        guard !parsed.isEmpty else { throw TVError.unsupported(L10n.text("No danmaku found. Try another title or server.")) }
+        cancelAutomatic()
+        let resolver = Preferences.load().resolver()
+        let ticket = automaticContext.map { resolver.invalidateEpisodes(for: $0) } ?? MediaCache.shared.ticket()
+        comments = parsed; track = title; source = L10n.text("Danmaku Service")
+        fromCache = false; manuallySelected = true; selectedOverridesSource = true; currentResolver = resolver
+        cacheCurrent(resolver: resolver, ticket: ticket)
+        offset = 0; revision = UUID(); automaticState = "loaded"; enabled = true
+    }
+
     func clear(keepingContext: Bool = false) {
         cancelAutomatic()
         if keepingContext, let context = automaticContext {
@@ -353,6 +368,8 @@ struct CatalogDanmakuSettingsView: View {
     @State private var keyword = ""
     @State private var animes: [CatalogDanmakuAnime] = []
     @State private var episodes: [CatalogDanmakuEpisode] = []
+    /// nx眏匣: flat results from the Android-style search, one tap to load the comments.
+    @State private var quickResults: [NXDanmakuSearchResult] = []
     @State private var selectedAnime: CatalogDanmakuAnime?
     @State private var busy = false
     @State private var searched = false
@@ -447,7 +464,17 @@ struct CatalogDanmakuSettingsView: View {
                         #endif
                         if busy { ProgressView(L10n.text("Loading…")) }
                         if let error { Text(error).foregroundStyle(.red).font(.callout) }
-                        if let anime = selectedAnime {
+                        // nx眏匣: flat Android-style results — one tap loads the comments directly.
+                        if !quickResults.isEmpty {
+                            ForEach(quickResults, id: \.url) { result in
+                                Button { loadQuick(result) } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(result.name).font(.subheadline)
+                                        if !result.source.isEmpty { Text(result.source).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                }.disabled(busy).accessibilityIdentifier("danmaku.quick." + result.url)
+                            }
+                        } else if let anime = selectedAnime {
                             Button(L10n.text("Back to search results")) { cancelWork(); selectedAnime = nil; episodes = []; error = nil }
                             Text(anime.title).font(.headline)
                             Text(animeDetails(anime)).font(.caption).foregroundStyle(.secondary)
@@ -469,7 +496,7 @@ struct CatalogDanmakuSettingsView: View {
                                     }
                                 }.disabled(busy).accessibilityIdentifier("danmaku.anime." + anime.id)
                             }
-                            if searched && animes.isEmpty && !busy && error == nil {
+                            if searched && animes.isEmpty && quickResults.isEmpty && selectedAnime == nil && !busy && error == nil {
                                 Text(L10n.text("No danmaku found. Try another title or server.")).foregroundStyle(.secondary)
                             }
                         }
@@ -559,7 +586,7 @@ struct CatalogDanmakuSettingsView: View {
     private func shift(by seconds: Double) { model.offset = min(300, max(-300, model.offset + seconds)) }
     private func cancelWork() { workGeneration = UUID(); work?.cancel(); work = nil; busy = false }
     private func resetSearch() {
-        cancelWork(); animes = []; episodes = []; selectedAnime = nil; searched = false; error = nil
+        cancelWork(); animes = []; episodes = []; quickResults = []; selectedAnime = nil; searched = false; error = nil
     }
     private func perform(onSuccess: (@MainActor () -> Void)? = nil, _ operation: @escaping @MainActor () async throws -> Void) {
         cancelWork(); busy = true; error = nil
@@ -581,12 +608,21 @@ struct CatalogDanmakuSettingsView: View {
         guard !busy else { return }
         let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
-        selectedAnime = nil; episodes = []; animes = []; searched = true
+        selectedAnime = nil; episodes = []; animes = []; quickResults = []; searched = true
         let address = searchServer, source = source
+        let episode = channelName.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
         perform {
+            // nx眏匣: Android-style flat search across all configured servers first (direct `?name=&episode=`
+            // and LogVar `search/episodes`); only if it finds nothing fall back to the Dandanplay-v2 catalog.
+            let flat = await NXDanmakuAPI.searchList(name: query, episode: episode, servers: DanmakuService.servers())
+            try Task.checkCancellation()
+            if !flat.isEmpty { quickResults = flat; return }
             let results = try await CatalogDanmakuClient(address: address).search(query, source: source)
             try Task.checkCancellation(); animes = results
         }
+    }
+    private func loadQuick(_ result: NXDanmakuSearchResult) {
+        perform(onSuccess: { dismiss() }) { try await model.load(directURL: result.url, title: result.name) }
     }
     private func select(_ anime: CatalogDanmakuAnime) {
         let address = searchServer

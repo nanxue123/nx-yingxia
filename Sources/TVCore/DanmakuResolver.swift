@@ -649,6 +649,18 @@ public struct DanmakuChain: Sendable {
                 return result
             }
         }
+        // nx眏匣: Android-style automatic matching across every configured server. It speaks the direct
+        // `?name=&episode=` and LogVar `search/episodes` protocols that the community nodes actually use,
+        // gathering candidates from all of them and probing in order until one carries comments. The
+        // Dandanplay-v2 resolvers below stay as the fallback so existing providers, picks and settings remain.
+        if picked.isEmpty, !savedOnly, DanmakuService.preferredSource() == .automatic,
+           let text = await NXDanmakuAPI.search(name: context.videoName, episode: context.episodeName, servers: DanmakuService.servers()),
+           let comments = try? NXDanmakuAPI.parse(text), !comments.isEmpty {
+            try Task.checkCancellation()
+            let result = AutomaticDanmakuResult(comments: comments, track: context.videoName, source: L10n.text("Danmaku Service"), state: "loaded")
+            primary.cache(result, for: context, ticket: ticket)
+            return result
+        }
         var unavailable = false
         for resolver in ordered {
             try Task.checkCancellation()
